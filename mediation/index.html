@@ -1,6 +1,37 @@
 <!DOCTYPE html>
 <html lang="nl">
 <head>
+<script>
+/* When the page cannot start (an old browser, a broken script): say so and tell the tutor, instead of an empty page.
+   Plain old JavaScript on purpose, in a script of its own at the top of the page: it must run where the rest does not.
+   Errors in a page that did start are reported by hubsync.js. */
+(function () {
+  var early = [], sent = false;
+  function clean(t) { return String(t || '').replace(/#[us]=[A-Za-z0-9_-]+/g, '#'); } // never a key or a personal link
+  window.addEventListener('error', function (e) { if (early.length < 5 && e.message) early.push(clean(e.message) + ' (line ' + (e.lineno || 0) + ':' + (e.colno || 0) + ')'); });
+  window.addEventListener('load', function () { setTimeout(function () {
+    var app = document.getElementById('app'); if (!app || app.innerHTML.replace(/\s/g, '')) return;
+    app.innerHTML = '<div class="card"><h2>Fusion kon niet starten</h2><div>Misschien is je browser te oud. Werk hem bij, of open je link in de nieuwste Chrome, Edge, Firefox of Safari. Je werk is veilig.</div></div>';
+    tell();
+  }, 2500); });
+  function tell() {
+    if (sent) return; sent = true;
+    try {
+      var name = window.FUSION_APP || '', k = 'fusion.hub.' + name, s = {}, m = location.hash.match(/[#&]u=([A-Za-z0-9_-]{16,64})/), key;
+      try { s = JSON.parse(localStorage.getItem(k) || '{}'); } catch (e) {}
+      key = m ? m[1] : s.key; if (!key) return;
+      var go = function (hub) {
+        if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(hub || '') && hub !== window.FUSION_HUB_URL) return;
+        var x = new XMLHttpRequest(); x.open('POST', hub + '/trouble'); x.setRequestHeader('content-type', 'application/json'); x.setRequestHeader('x-fusion-key', key); x.setRequestHeader('x-fusion-app', name);
+        x.send(JSON.stringify({ kind: 'start', msg: early.join(' | ') || 'the page stayed empty', ua: navigator.userAgent, at: new Date().toISOString() }));
+      };
+      if (window.FUSION_HUB_URL) return go(window.FUSION_HUB_URL);
+      var g = new XMLHttpRequest(); g.open('GET', 'https://gist.githubusercontent.com/enislucas/7898aee753b24818118310ce1db7f99d/raw/hub.txt?t=' + new Date().getTime());
+      g.onload = function () { go(g.status === 200 ? String(g.responseText).replace(/\s/g, '') : s.url); }; g.onerror = function () { go(s.url); }; g.send();
+    } catch (e) {}
+  }
+})();
+</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
@@ -352,11 +383,11 @@ if (typeof module !== 'undefined' && module.exports) module.exports = X; else r.
   }
   function later() { if (!page || !key()) return; clearTimeout(timer); if (state === 'saved') status('saving'); timer = setTimeout(push, Math.max(1500, 5000 - (Date.now() - pushed))); } // while she types: at most every 5 seconds
   async function start(p) { // p = { get(), set(v), changed() }
-    page = p; if (!key()) { ready = true; opened(); return; } status('connecting'); await sync(); ready = true; opened(); flush();
+    page = p; if (!key()) { ready = true; opened(); return; } status('connecting'); await sync(); ready = true; opened(); flush(); tell();
   }
   async function sync() { if (!own()) return; try { if (await pull()) await push(); else status('saved'); } catch (e) { lost(e); retry = setTimeout(push, 60e3); } }
   const settled = (ms = 8000) => (ready ? Promise.resolve() : Promise.race([first, new Promise(r => setTimeout(r, ms))])); // before a new mock starts: the account was read once
-  const back = () => { if (page && key() && ready) { if (Date.now() - pulled > 10e3) pull().then(x => { if (x) push(); }).catch(lost); flush(); } };
+  const back = () => { if (page && key() && ready) { if (Date.now() - pulled > 10e3) pull().then(x => { if (x) push(); }).catch(lost); flush(); tell(); } };
   document.addEventListener('visibilitychange', () => { if (!document.hidden) back(); else setTimeout(() => { if (timer) push(); }, 0); }); // after the page has kept its own last changes
   addEventListener('online', back);
 
@@ -373,7 +404,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = X; else r.
         for (const k of (await idb.keys(`out:${me()}:`)).sort()) {
           const a = await idb.get(k); if (!a) continue; const { id, ...body } = a;
           const r = await call('/answer', { method: 'POST', body, timeout: 60000 });
-          if (r.status === 400) { await idb.put('bad:' + k.slice(4), a); await idb.delIf(k, id); } else if (r.status === 200) { did = true; await idb.delIf(k, id); } else fail = new Error('hub ' + r.status); // one that fails does not hold up the others
+          if (r.status === 400) { await idb.put('bad:' + k.slice(4), a); await idb.delIf(k, id); trouble('refused', { sid: a.sid, q: a.q, typed: [String(a.text || '')], photos: (a.photos || []).length, msg: r.j.error }); } else if (r.status === 200) { did = true; await idb.delIf(k, id); } else fail = new Error('hub ' + r.status); // one that fails does not hold up the others
         }
         if (fail) throw fail;
       } while (more || (await idb.keys(`out:${me()}:`)).length);
@@ -399,7 +430,28 @@ if (typeof module !== 'undefined' && module.exports) module.exports = X; else r.
   }
   const sig = a => a.map(p => { let h = 5381; for (let i = 0; i < p.length; i += 7) h = (h * 33 + p.charCodeAt(i)) >>> 0; return p.length.toString(36) + h.toString(36); }).join('.'); // the same photos, the same signature
 
-  root.FusionHub = { key, forget, now, on: f => fns.push(f), state: () => state, start, settled, later, answer, flush, waiting, refused, marks, photo, read, shrink, sig, idb, push };
+  /* ---------- reports for the night check: the page broke, or it could not read an answer. With what was typed, so that the tutor's
+     side can see what was meant. Only with a personal link, never in the student's way, kept here until the hub has it ---------- */
+  const EXPECTED = /^(offline|key|no key|no hub there|no answer|blocked|hub \d+|upload \d+)$|failed to fetch|load failed|networkerror|network connection was lost|aborted|ResizeObserver loop|not a picture/i;
+  const bare = t => { const k = key(); t = String(t == null ? '' : t).replace(/#[us]=[A-Za-z0-9_-]+/g, '#'); return k ? t.split(k).join('<key>') : t; }; // never a key or a personal link
+  const said = new Set(); let scene = null, telling = false, tellT = null;
+  function trouble(kind, x = {}) {
+    try {
+      if (!key()) return; const sign = JSON.stringify([kind, x]); if (said.has(sign) || said.size >= 40) return; said.add(sign); let at = {}; if (get().own !== false) try { at = (scene && scene()) || {}; } catch (e) {}
+      idb.put(`tr:${me()}:${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, JSON.parse(bare(JSON.stringify({ kind, ...x, scene: at, at: new Date(now()).toISOString(), ua: navigator.userAgent, screen: `${innerWidth}x${innerHeight}`, v: (root.Fusion || root.FusionEngine || {}).VERSION })))).then(tell).catch(() => {});
+    } catch (e) {}
+  }
+  async function tell() {
+    if (telling || !key()) return; telling = true; clearTimeout(tellT); let left = false;
+    try { for (const k of (await idb.keys(`tr:${me()}:`)).sort()) { const t = await idb.get(k); if (!t) continue; const r = await call('/trouble', { method: 'POST', body: t }); if (r.status === 200 || r.status === 400) await idb.del(k); else left = true; } } catch (e) { left = true; } finally { telling = false; }
+    if (left) tellT = setTimeout(tell, 5 * 60e3);
+  }
+  const fault = (e, from) => { const m = String((e && e.message) || e || '').slice(0, 500), st = String((e && e.stack) || ''); if (!m || (e && e.name === 'AbortError') || EXPECTED.test(m) || /-extension:\/\//.test(st)) return; trouble('error', { msg: m, stack: st.slice(0, 1800), from }); };
+  addEventListener('error', e => { if (e.message && !/^Script error/.test(e.message)) fault(e.error || { message: e.message, stack: `${e.filename}:${e.lineno}:${e.colno}` }, 'page'); });
+  addEventListener('unhandledrejection', e => fault(e.reason, 'promise'));
+  const say0 = console.error.bind(console); console.error = (...a) => { say0(...a); const e = a.find(x => x instanceof Error); if (e) fault(e, 'caught'); }; // caught by the page, still worth knowing
+
+  root.FusionHub = { trouble, scene: f => { scene = f; }, key, forget, now, on: f => fns.push(f), state: () => state, start, settled, later, answer, flush, waiting, refused, marks, photo, read, shrink, sig, idb, push };
 })(typeof window !== 'undefined' ? window : globalThis);
 
 /* Fusion engine 1.0: course-neutral. A course pack gives topics, question families and an exam blueprint; this file gives
@@ -597,6 +649,13 @@ class Session {
     if (this.mode === 'live') { if (!solid) this.due.push({ id: it.fam, at: this.given + 4 }); this.ab.learned(it.topic); }
     this.items.push(it); return ok;
   }
+  /* the same type once more, right now (the student asked for it after a wrong answer): other numbers or another case; counts in the round */
+  twin(it) {
+    const f = this.pack.BANK.find(x => x.id === it.fam); if (!f || this.fixed || this.given >= this.n) return null;
+    const look = x => x.stem + x.ctxHtml + x.opts.map(o => o.t).sort().join(); let q = null; for (let k = 0; k < 20; k++) { q = makeItem(this.pack, f, this.r); if (look(q) !== look(it)) break; }
+    this.open = f.ctx && !f.own ? { ctx: f.ctx, c: q._c, used: 1, fams: [f.id] } : null; this.given++;
+    return Object.assign(q, { again: true, twin: true, thAt: this.ab.at(f.topic).mean, pAt: pRight(this.ab.at(f.topic).mean, this.cal[f.id].mu, 0.25) });
+  }
   stop() { this.n = this.given; }
   outlook() { return examOutlook(this.pack, this.cal, this.ab); }
   summary() {
@@ -717,7 +776,9 @@ const sureRow = v => `<div class="sure"><span class="mut">Hoe zeker ben je?</spa
 const study = (it, tag) => (it.ctxHtml ? `<div class="card study">${tag ? `<span class="tag">${tag}</span>` : ''}${it.ctxHtml}</div>` : '');
 function review(it, n) { return `<div class="card"><div class="eyebrow">Vraag ${n} · ${P.TOPICS[it.topic]}${it.secs ? ` · ${ms(it.secs)} min` : ''} · ${it.ok ? '<span class="ok">✓ goed</span>' : it.pick == null ? '<span class="bad">opengelaten</span>' : '<span class="bad">✗ niet goed</span>'}${it.ok && it.sure === 'guess' ? ' (gegokt)' : ''}</div><div class="qtext">${it.stem}</div>${options(it, true, it.pick)}<div class="sol"><b>Uitleg.</b><br>${it.sol}</div></div>`; }
 const toolBtn = '', wireTool = () => {};
-const show = (html, wide) => { clearInterval(tick); onKey = onRemote = null; document.onvisibilitychange = null; atHome = false; app.className = wide ? 'wide' : ''; app.innerHTML = html; window.scrollTo(0, 0); wireTool(); };
+let scene = null; FusionHub.scene(() => (scene ? scene() : { page: atHome ? 'start' : 'other' })); // where the page is when something breaks, for the night check
+const textOf = h => String(h || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 900);
+const show = (html, wide) => { scene = null; clearInterval(tick); onKey = onRemote = null; document.onvisibilitychange = null; atHome = false; app.className = wide ? 'wide' : ''; app.innerHTML = html; window.scrollTo(0, 0); wireTool(); };
 
 /* ---------- start page ---------- */
 let atHome = false;
@@ -749,7 +810,7 @@ function home(quiet) {
   ${consent === null ? `<div class="card consent"><b>Een korte vraag</b><div style="margin:4px 0 8px">Mogen je antwoorden gebruikt worden om Fusion beter te maken voor andere studenten? Zonder je naam en zonder iets dat naar jou verwijst. Zeg je nee, dan verandert er niets voor jou.</div>
     <label><input type="radio" name="c" value="yes"> Ja, dat is goed</label> &nbsp; <label><input type="radio" name="c" value="no"> Nee</label></div>` : ''}
   <div class="row sub" style="margin-top:22px">${toolBtn}</div>
-  <details class="foot"><summary>Hoe werkt Fusion?</summary><p style="margin-top:8px">Met elk antwoord leert Fusion per onderwerp wat je al kunt. De balk laat zien hoeveel van de 20 vragen je nu waarschijnlijk goed hebt. Het gekleurde stuk wordt smaller als Fusion je beter kent. Klik gerust op "gegokt": een gelukje telt dan niet als kennis.</p><p>De vragen zijn nieuw gemaakt bij de stof van je cursus. Het zijn geen echte tentamenvragen. Er is geen oud tentamen bekend, dus de vorm van de proeftentamens is een inschatting.</p>
+  <details class="foot"><summary>Hoe werkt Fusion?</summary><p style="margin-top:8px">Met elk antwoord leert Fusion per onderwerp wat je al kunt. De balk laat zien hoeveel van de 20 vragen je nu waarschijnlijk goed hebt. Het gekleurde stuk wordt smaller als Fusion je beter kent. Klik gerust op "gegokt": een gelukje telt dan niet als kennis.</p><p>De vragen zijn nieuw gemaakt bij de stof van je cursus. Het zijn geen echte tentamenvragen. Er is geen oud tentamen bekend, dus de vorm van de proeftentamens is een inschatting.</p>${FusionHub.key() ? '<p>Gaat er hier iets stuk, dan krijgt je docent een melding met wat je had getypt.</p>' : ''}
     <p><button class="ghost" id="exp">Bewaar alles in een bestand</button> <label class="btn ghost">Open een bewaard bestand<input type="file" id="imp" accept=".txt,.json" style="display:none"></label> <button class="ghost" id="reset">Wis alles op dit apparaat</button></p></details>`);
   atHome = true;
   $$('[data-open]').forEach(b => b.onclick = async () => { const k = b.dataset.open, was = !!done[k]; if (!(store.get().openQ || {})[k]) { b.disabled = true; b.textContent = 'Een moment…'; await FusionHub.settled(); const x = store.get(); if (!openMode(k) || (!was && (x.mocks || {})[k])) return home(true); } mockOpen(k); }); /* her account first: maybe she began at another device */ $$('[data-wait]').forEach(b => b.onclick = () => openWait(b.dataset.wait));
@@ -785,6 +846,7 @@ function mock(k) {
       <div class="card"><div class="eyebrow">Vraag ${s.at + 1} van 20</div><div class="qtext">${it.stem}</div>${options(it, false, s.pick[s.at])}${s.pick[s.at] != null ? sureRow(s.sure[s.at]) : ''}
       <div class="row">${s.at ? '<button class="ghost" id="pv">Terug</button>' : ''}${s.at < N30 - 1 ? '<button id="nx">Volgende</button>' : '<button id="fin">Inleveren</button>'}<button class="ghost" id="fl">${s.flag[s.at] ? 'Niet meer terugkomen' : 'Hier kom ik op terug'}</button></div>
       <div class="row sub">${toolBtn}${s.at < N30 - 1 ? '<button class="ghost" id="fin">Inleveren</button>' : ''}<button class="ghost" id="out">Stop voor nu</button></div></div></div>`, !!it.ctxHtml);
+    scene = () => ({ go: k, q: s.at + 1, fam: it.fam, question: textOf(it.stem), typed: [LET[s.pick[s.at]] || ''] });
     document.onvisibilitychange = () => { if (document.hidden) { s.secs[s.at] += Math.min(600, (Date.now() - t0) / 1000); keep(); } t0 = Date.now(); };
     tick = setInterval(() => { const c = $('#clock'); if (c) c.textContent = hms(total()); }, 1000);
     const choose = j => { s.pick[s.at] = s.pick[s.at] === j ? null : j; if (s.pick[s.at] == null) s.sure[s.at] = null; spent(); keep(); const y = window.scrollY; draw(); window.scrollTo(0, y); };
@@ -854,12 +916,12 @@ function mockOpen(k, at) {
       <div class="row" style="margin-top:10px"><label class="phbtn">${CAM}Voeg foto toe<input type="file" id="phin" accept="image/*" multiple style="display:none"></label></div><div class="thumbs" id="thumbs"></div>
       <div class="row">${s.at ? '<button class="ghost" id="pv">Terug</button>' : ''}${s.at < N30 - 1 ? '<button id="nx">Volgende</button>' : '<button id="fin">Inleveren</button>'}<button class="ghost" id="fl">${s.flag[s.at] ? 'Niet meer terugkomen' : 'Hier kom ik op terug'}</button></div>
       <div class="row sub">${toolBtn}${s.at < N30 - 1 ? '<button class="ghost" id="fin">Inleveren</button>' : ''}<button class="ghost" id="out">Stop voor nu</button></div></div></div>`, !!it.ctxHtml);
-    paintBar(); thumbs();
+    paintBar(); thumbs(); scene = () => ({ go: k, sid: s.sid, q: s.at + 1, question: textOf(Q[s.at].stem), typed: [s.text[s.at] || ''], photos: s.ph[s.at] });
     document.onvisibilitychange = () => { if (document.hidden) { s.secs[s.at] += Math.min(600, (Date.now() - t0) / 1000); keep(); } t0 = Date.now(); };
     let n = 0; tick = setInterval(async () => { const c = $('#clock'); if (c) c.textContent = hms(total()); if (n++ % 4 === 0 && !document.hidden) { const out = await FusionHub.waiting(s.sid).catch(() => []), r = await FusionHub.marks(s.sid); if (r && $('#ans')) { M = r.marks; paintBar(); for (let i = 0; i < N30; i++) if (i !== s.at && !pend[i] && toSend(s, i) && rested(s, i)) submit(i); /* text and photo came together from two devices */ healOpen(k, s, M, out).catch(console.error); if (s.ph[s.at] && $('#thumbs') && !$('#thumbs img') && !pend[s.at]) thumbs(); } } }, 1000);
     $('#ans').oninput = e => { s.text[s.at] = e.target.value; edited(s.at, 'tt'); paintBar(); clearTimeout(typing); typing = setTimeout(keep, 800); };
     $('#phin').onchange = e => { const fs = [...e.target.files], i = s.at; e.target.value = ''; if (!fs.length) return; const box = $('#thumbs'); box.insertAdjacentHTML('beforeend', '<span class="mut">Toevoegen…</span>');
-      photos(i, async a => { for (const f of fs.slice(0, Math.max(0, 3 - a.length))) { try { a.push(await FusionHub.shrink(f)); } catch (x) { alert('Dit bestand is geen foto die Fusion kan lezen. Probeer een JPG of PNG.'); } } return a; }); };
+      photos(i, async a => { for (const f of fs.slice(0, Math.max(0, 3 - a.length))) { try { a.push(await FusionHub.shrink(f)); } catch (x) { FusionHub.trouble('photo', { msg: 'not a photo', file: [f.type, f.size, (f.name.match(/\.\w+$/) || [''])[0]] }); alert('Dit bestand is geen foto die Fusion kan lezen. Probeer een JPG of PNG.'); } } return a; }); };
     $$('[data-i]').forEach(b => b.onclick = () => go(+b.dataset.i));
     if ($('#pv')) $('#pv').onclick = () => go(s.at - 1); if ($('#nx')) $('#nx').onclick = () => go(s.at + 1);
     $('#fl').onclick = () => { s.flag[s.at] = !s.flag[s.at]; s.mod = FusionHub.now(); keep(); paintBar(); $('#fl').textContent = s.flag[s.at] ? 'Niet meer terugkomen' : 'Hier kom ik op terug'; };
@@ -984,17 +1046,18 @@ function live(only) {
   const S = new E.Session({ pack: P, mode: 'live', n: 12, seed: (Date.now() ^ (Math.random() * 1e9)) >>> 0, calib: CAL, ab: ability(true), hist: store.get().hist, only: only || null }), started = new Date().toISOString(); let it, t0;
   const head = () => `<div class="card" style="padding:12px 18px">${band(S.outlook())}</div>`;
   const end = () => { if (!S.items.length) return home(); const rec = record(S, 'live', { started, only: only || null }); save(h => { delete h.openLive; addSession(h, rec); }); results(rec, true); syncUp(); };
-  const next = () => { it = S.next(); if (!it) return end(); let pick = null, sure = null; t0 = Date.now();
-    const draw = () => { const y = window.scrollY; show(head() + `<div class="two ${it.ctxHtml ? 'has' : ''}">${study(it, it.sameStudy ? 'Dezelfde casus als net' : '')}<div class="card"><div class="eyebrow">Vraag ${S.items.length + 1} van ${S.n} · ${P.TOPICS[it.topic]}</div><div class="qtext">${it.stem}</div>${options(it, false, pick)}${pick != null ? sureRow(sure) : ''}
+  const next = q => { it = q || S.next(); if (!it) return end(); let pick = null, sure = null; t0 = Date.now();
+    const draw = () => { const y = window.scrollY; show(head() + `<div class="two ${it.ctxHtml ? 'has' : ''}">${study(it, it.sameStudy ? 'Dezelfde casus als net' : '')}<div class="card"><div class="eyebrow">Vraag ${S.items.length + 1} van ${S.n} · ${P.TOPICS[it.topic]}${it.twin ? ' · nog zo’n vraag' : ''}</div><div class="qtext">${it.stem}</div>${options(it, false, pick)}${pick != null ? sureRow(sure) : ''}
       <div class="row"><button id="chk" ${pick == null ? 'disabled' : ''}>Kijk na</button><button class="ghost" id="dk">Ik weet het niet</button></div><div class="row sub">${toolBtn}<button class="ghost" id="stop">Stop hier</button></div></div></div>`, !!it.ctxHtml); window.scrollTo(0, y);
+      scene = () => ({ go: 'live', q: S.items.length + 1, fam: it.fam, question: textOf(it.stem), typed: [LET[pick] || ''] });
       const choose = j => { pick = j; draw(); }; $$('[data-o]').forEach(b => b.onclick = () => choose(+b.dataset.o)); $$('[data-u]').forEach(b => b.onclick = () => { sure = sure === b.dataset.u ? null : b.dataset.u; draw(); });
       $('#chk').onclick = () => check(pick, sure); $('#dk').onclick = () => check(null, null); $('#stop').onclick = () => { S.given--; S.stop(); end(); };
       onKey = e => { const j = 'abcd'.indexOf(e.key.toLowerCase()); if (j >= 0) choose(j); else if (e.key === 'Enter' && pick != null && e.target.tagName !== 'BUTTON') check(pick, sure); }; };
     draw(); window.scrollTo(0, 0); };
   const check = (pick, sure) => { S.answer(it, pick, sure, Math.round((Date.now() - t0) / 1000)); keepPicture(S); save(h => { h.openLive = record(S, 'live', { started, only: only || null }); }); const f = it.slip && P.SLIPS[it.slip], again = it.slip && (S.hist.slips[it.slip] || 0) >= 2, last = S.items.length >= S.n;
-    show(head() + `<div class="two ${it.ctxHtml ? 'has' : ''}">${study(it)}<div><div class="card"><h2>${it.ok ? '<span class="ok">✓ Goed</span>' : `<span class="bad">✗ Het goede antwoord is ${LET[it.key]}</span>`}</h2>${!it.ok && pick != null && it.opts[pick].why ? `<p><b>Jij koos ${LET[pick]}.</b> ${it.opts[pick].why}</p>` : ''}<div class="sol" style="margin-top:0"><b>Uitleg.</b><br>${it.sol}</div>${again && f ? `<div class="slip"><b>${f[0]}</b>: dit kwam al eerder voor. ${f[1]}</div>` : ''}<div class="row"><button id="nx">${last ? 'Bekijk hoe het ging' : 'Volgende vraag'}</button>${last ? '' : '<button class="ghost" id="stop">Stop hier</button>'}</div></div>
+    show(head() + `<div class="two ${it.ctxHtml ? 'has' : ''}">${study(it)}<div><div class="card"><h2>${it.ok ? '<span class="ok">✓ Goed</span>' : `<span class="bad">✗ Het goede antwoord is ${LET[it.key]}</span>`}</h2>${!it.ok && pick != null && it.opts[pick].why ? `<p><b>Jij koos ${LET[pick]}.</b> ${it.opts[pick].why}</p>` : ''}<div class="sol" style="margin-top:0"><b>Uitleg.</b><br>${it.sol}</div>${again && f ? `<div class="slip"><b>${f[0]}</b>: dit kwam al eerder voor. ${f[1]}</div>` : ''}<div class="row"><button id="nx">${last ? 'Bekijk hoe het ging' : 'Volgende vraag'}</button>${last || it.ok ? '' : '<button class="ghost" id="tw">Nog zo’n vraag</button>'}${last ? '' : '<button class="ghost" id="stop">Stop hier</button>'}</div></div>
       <div class="card"><div class="qtext">${it.stem}</div>${options(it, true, it.pick)}</div></div></div>`, !!it.ctxHtml);
-    $('#nx').onclick = next; if ($('#stop')) $('#stop').onclick = () => { S.stop(); end(); }; onKey = e => { if ((e.key === 'Enter' || e.key === 'ArrowRight') && e.target.tagName !== 'BUTTON') next(); }; };
+    $('#nx').onclick = () => next(); if ($('#tw')) $('#tw').onclick = () => next(S.twin(it)); /* fix it now: the same type once more */ if ($('#stop')) $('#stop').onclick = () => { S.stop(); end(); }; onKey = e => { if ((e.key === 'Enter' || e.key === 'ArrowRight') && e.target.tagName !== 'BUTTON') next(); }; };
   next();
 }
 
