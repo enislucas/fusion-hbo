@@ -57,7 +57,8 @@ nav span{color:var(--mut);margin-top:3px}
     morning: { ink: '#45293a', mut: '#75605f', line: '#efe0d1', bg: '#f3e5d6', card: '#fffaf4', acc: '#a9502f', edge: '#e5d2c0', soft: '#fbeee0', track: '#f0dfce', lb: 'linear-gradient(180deg,#fff3e4 0,#fbdcbc 48%,#f4b48f 100%)', lt: '#45293a', sh: WARM },
     north: { ink: '#14283f', mut: '#566472', line: '#dfe6ea', bg: '#e1e8ec', card: '#f9fbfc', acc: '#23677e', edge: '#cfdae0', soft: '#edf3f5', track: '#dbe4e8', lb: 'linear-gradient(180deg,#0a162c 0,#12304a 58%,#2b5f68 100%)', lt: '#f2f8f8', sh: COOL },
     garden: { ink: '#1c2c58', mut: '#5e6273', line: '#e5e2d8', bg: '#e7e5dd', card: '#fbfaf6', acc: '#7e601c', edge: '#d8d4c6', soft: '#f3efe3', track: '#e3dfd1', lb: 'linear-gradient(180deg,#1b2d62 0,#26427f 100%)', lt: '#f8f3e4', sh: COOL },
-    line: { ink: '#123c47', mut: '#56676b', line: '#dde5e4', bg: '#e1e8e6', card: '#f9fbfa', acc: '#1c6b7a', edge: '#cddad9', soft: '#ecf3f2', track: '#d9e3e2', lb: 'linear-gradient(180deg,#d5e6ea 0,#eef0e6 62%,#fbe7c3 100%)', lt: '#123c47', sh: COOL }
+    line: { ink: '#123c47', mut: '#56676b', line: '#dde5e4', bg: '#e1e8e6', card: '#f9fbfa', acc: '#1c6b7a', edge: '#cddad9', soft: '#ecf3f2', track: '#d9e3e2', lb: 'linear-gradient(180deg,#d5e6ea 0,#eef0e6 62%,#fbe7c3 100%)', lt: '#123c47', sh: COOL },
+    court: { ink: '#1d3d37', mut: '#5b6359', line: '#e9dfd0', bg: '#ede3d5', card: '#fdfaf4', acc: '#a84f2a', edge: '#dfd2bf', soft: '#f7ede0', track: '#e8dbc8', lb: 'linear-gradient(180deg,#c9e0e4 0,#e9eee2 52%,#fbe9cf 100%)', lt: '#1d3d37', sh: WARM }
   };
   const css = `
 .look{position:relative;overflow:hidden;isolation:isolate;border-radius:28px;margin:0 0 30px;text-align:left}
@@ -77,6 +78,7 @@ nav span{color:var(--mut);margin-top:3px}
 .look .smoke{animation:lk-smoke 5s ease-in infinite}.look .smoke.b{animation-delay:2.5s}
 .look .beam{transform-box:view-box;transition:transform 1.3s cubic-bezier(.3,1.5,.4,1)}.look .glow{transition:opacity .9s}
 .look .train{transition:transform 2.6s cubic-bezier(.45,.05,.25,1)}.look .hand{transition:transform 1.6s cubic-bezier(.5,0,.2,1)}
+.look .ball{transition:transform 1.25s linear}.look .ball.over{transform:translateX(146px)}.look.hit .bounce{animation:lk-ball 1.25s both}.look .case{transform-box:fill-box;transform-origin:50% 100%}.look.pack .case{animation:lk-case .7s ease both}.look .glass{transform-box:fill-box;transform-origin:50% 100%}.look.cheers .glass{animation:lk-cheers .8s ease both}.look.cheers .glass.b{animation-name:lk-cheersb}
 .lookend{position:relative;overflow:hidden;border-radius:22px;padding:18px 26px;margin:16px 0;font-size:17px;font-weight:500;letter-spacing:-.01em;animation:lk-in .6s ease both}
 .lookback{font-size:13.5px;margin:0 0 14px}
 @keyframes lk-in{from{opacity:0;transform:translateY(6px)}}
@@ -87,6 +89,9 @@ nav span{color:var(--mut);margin-top:3px}
 @keyframes lk-run{0%{transform:none}46%{transform:translateX(-640px)}46.01%{transform:translateX(560px)}100%{transform:none}}
 @keyframes lk-trot{50%{transform:translateY(-3px) rotate(1.5deg)}}
 @keyframes lk-spark{0%{opacity:1}100%{opacity:0;transform:translate(26px,-30px)}}
+@keyframes lk-ball{0%{transform:none;animation-timing-function:cubic-bezier(.2,.6,.4,1)}36%{transform:translateY(-74px);animation-timing-function:cubic-bezier(.6,0,.8,.4)}72%{transform:none;animation-timing-function:cubic-bezier(.2,.6,.4,1)}86%{transform:translateY(-17px);animation-timing-function:cubic-bezier(.6,0,.8,.4)}100%{transform:none}}
+@keyframes lk-case{30%{transform:translateY(-9px) rotate(-3deg)}60%{transform:rotate(2deg)}}
+@keyframes lk-cheers{40%{transform:translate(3px,-5px) rotate(9deg)}}@keyframes lk-cheersb{40%{transform:translate(-3px,-5px) rotate(-9deg)}}
 @keyframes lk-smoke{0%{opacity:0;transform:none}25%{opacity:.5}100%{opacity:0;transform:translate(12px,-26px)}}
 @media (max-width:560px){.look .tx{padding:20px 20px 0;min-height:196px}.look .hi{font-size:26px}.look .no{font-size:16px}.look .brow{padding-right:84px}.look button.pl{top:13px;right:10px}}
 @media (prefers-reduced-motion:reduce){.look *,.lookend{animation:none!important;transition:none!important}}
@@ -150,6 +155,28 @@ ${r} :is(.card,nav a){box-shadow:0 1px 2px ${c.sh}.05),0 14px 34px -20px ${c.sh}
         ${[-174, -61, 52, 165].map(x => door(x, '', 1)).join('')}${[617, 730, 843].map(x => door(x, '', 1)).join('')}${door(281, E('tree', 281, tree(327)))}${door(394, E('lamp', 394, lamp(440)))}${door(507, E('scales', 507, scale(553)))}${R(0, 158, 880, 12, '#14234f')}${R(0, 158, 880, 1.6, G)}`;
     },
     gardenSky: () => `<svg class="sky" aria-hidden="true"><defs><pattern id="lk-star" width="52" height="52" patternUnits="userSpaceOnUse"><g fill="none" stroke="#e3c372" stroke-width="1"><rect x="15" y="15" width="22" height="22"/><rect x="15" y="15" width="22" height="22" transform="rotate(45 26 26)"/><path d="M26 10.400V0M26 41.600V52M10.400 26H0M41.600 26H52M15 15L0 0M37 15L52 0M15 37L0 52M37 37L52 52"/></g></pattern></defs><rect width="100%" height="100%" fill="url(#lk-star)" opacity=".13"/></svg>`,
+    court(w, n) { // a clay court, Europe behind it, a suitcase that gets a sticker for each finished mock or round, a table for friends
+      const F = '#a9c6c4', M = '#8fb2b0', clay = '#c96f45', T = '#fffaf0';
+      const tower = (x, y, k) => `<g transform="translate(${x},${y}) scale(${k})">${pa('M-3 -100H3L7 -62H-7Z', M)}${pa('M-7 -60H7L13 -32H-13Z', M)}${pa('M-13 -29H13C16 -14 22 -5 28 0H16C14 -12 8 -18 0 -18S-14 -12 -16 0H-28C-22 -5 -16 -14 -13 -29Z', M)}${R(-1, -112, 2, 14, M)}${R(-10, -63, 20, 3, M)}${R(-16, -32, 32, 3.500, M)}</g>`;
+      const arches = (x, y, c, dx, a, h) => Array.from({ length: c }, (_, i) => pa(`M${x + i * dx} ${y + h}V${y + a / 2}a${a / 2} ${a / 2} 0 0 1 ${a} 0V${y + h}Z`, '#e4ede2')).join('');
+      const rome = `${pa('M716 128V82Q716 76 724 75L786 72V80L806 84V96L822 100V128Z', F)}${arches(722, 82, 6, 11, 6, 10)}${arches(722, 98, 8, 11.6, 6.500, 11)}${arches(722, 114, 8, 11.6, 6.500, 14)}`;
+      const ben = R(655, 52, 17, 76, M) + pa('M653 52H674L663.500 26Z', M) + ci(663.5, 64, 6, '#eef4ea') + ln('M663.500 64V60M663.500 64H666.500', M, 1.2) + R(674, 102, 30, 26, F);
+      const pisa = `<g transform="translate(66,128) rotate(6)">${R(-12, -78, 24, 78, M, 'rx="1"')}${R(-8, -90, 16, 12, M)}${[-72, -59, -46, -33, -20].map(q => R(-10, q, 20, 2, '#e4ede2') + [-8, -3, 2, 7].map(z => R(z - 1, q + 3.5, 2.4, 6, '#e4ede2')).join('')).join('')}</g>`;
+      const greek = pa('M108 90L150 72L192 90Z', F) + R(110, 91, 80, 4, F) + [114, 127, 140, 153, 166, 179].map(q => R(q, 95, 7, 29, F)).join('') + R(106, 124, 88, 4, F);
+      const mill = `<g transform="translate(236,128)">${pa('M-9 -40H9L14 0H-14Z', M)}${pa('M-10 -40Q0 -56 10 -40Z', M)}${[20, 110, 200, 290].map(a => `<g transform="translate(0,-43) rotate(${a})">${R(-1, -32, 2, 32, M)}${R(1, -31, 6, 23, F)}</g>`).join('')}</g>`;
+      const hill = pa('M0 128V112Q90 96 200 110T430 108T640 112T880 104V128Z', '#c3d6c6') + pa('M0 130V121Q120 113 260 120T520 118T760 121T880 117V130Z', '#6f9478');
+      const court = R(0, 128, 880, 42, clay) + R(0, 128, 880, 3, '#b45d37') + ln('M0 140H880', T, 2, 'opacity=".85"') + ln('M0 165H880', T, 3) + ln('M486 140L462 165', T, 2.4, 'opacity=".85"') + [[30, 150], [120, 157], [205, 148], [640, 151], [700, 158], [770, 147], [842, 155]].map(([a, b]) => ln(`M${a} ${b}h26`, '#b45d37', 1.4, 'opacity=".5"')).join('');
+      let mesh = ''; for (let i = 1; i < 9; i++) mesh += `M${(494 - i * 4.4).toFixed(1)} ${(103 + i * 2.8).toFixed(1)}V${(137 + i * 3).toFixed(1)}`; for (let j = 1; j < 6; j++) mesh += `M494 ${103 + j * 6}L454 ${128 + j * 6.4}`;
+      const net = pa('M494 101L454 126V164L494 138Z', 'rgba(29,61,55,.16)') + ln(mesh, '#1d3d37', 0.9, 'opacity=".55"') + ln('M494 101L454 126', T, 4.6) + R(492, 97, 4, 43, '#1d3d37', 'rx="1.500"') + R(451.5, 121, 4.6, 46, '#1d3d37', 'rx="1.500"');
+      const racket = `<g transform="translate(424,161) rotate(24)">${R(-2.6, -22, 5.2, 22, '#1d3d37', 'rx="2"')}${ln('M0 -21L-6 -31M0 -21L6 -31', '#a84f2a', 2.6)}<ellipse cx="0" cy="-45" rx="12.500" ry="16.500" fill="rgba(255,250,240,.5)" stroke="#a84f2a" stroke-width="3"/>${ln('M-7 -57V-33M-2.400 -60V-30M2.400 -60V-30M7 -57V-33M-11 -51H11M-12 -45H12M-11 -39H11', '#fffaf0', 0.9)}</g>`;
+      const ball = `<g class="ball"><g class="bounce">${ci(402, 154, 7.4, '#d8e04a')}${ln('M397 149q5 5 0 10.500M407 149q-5 5 0 10.500', '#fffef0', 1.3)}<circle class="ring" cx="402" cy="154" r="15"/></g></g>`;
+      const C = [['PAR', '#2f6f86'], ['ROM', '#d9a441'], ['LIS', '#f3e3c3'], ['BCN', '#c4553a'], ['VIE', '#5b7f56'], ['PRG', '#e8d9b8'], ['CPH', '#8f3f4a'], ['ATH', '#3b6ea5']], k = Math.min(n, 8);
+      const st = C.map(([t, c], i) => { const x = 283 + (i % 4) * 24, y = 104 + Math.floor(i / 4) * 24, d = c === '#f3e3c3' || c === '#e8d9b8' || c === '#d9a441'; return i < k ? `<g transform="translate(${x + 11},${y + 9}) rotate(${[-6, 4, -3, 7, 5, -5, 3, -7][i]})">${R(-11.5, -9.5, 23, 19, c, `rx="${i % 3 === 1 ? 9 : 3}" stroke="#fffaf0" stroke-width="1.300"`)}<text y="3" text-anchor="middle" fill="${d ? '#1d3d37' : '#fffaf0'}" style="font:700 8.400px 'Segoe UI',system-ui,sans-serif;letter-spacing:.2px">${t}</text></g>` : R(x + 1, y + 1, 20, 16, 'none', 'rx="3" stroke="#f3dfc0" stroke-width="1" stroke-dasharray="2.500 2.500" opacity=".5"'); }).join('');
+      const bag = `<g class="case">${ln('M316 95V86q0 -4 4 -4h20q4 0 4 4V95', '#5a3a26', 4)}${R(272, 94, 116, 62, '#8a5a3a', 'rx="9"')}${R(272, 94, 116, 62, 'none', 'rx="9" stroke="#5a3a26" stroke-width="2"')}${R(278, 100, 104, 50, '#9b6844', 'rx="5"')}${st}${[290, 362].map(q => R(q, 154, 9, 5, '#3a2618', 'rx="2"')).join('')}<circle class="ring" cx="330" cy="125" r="44"/></g>`;
+      const glass = (x, c, b) => `<g class="glass ${b}">${pa(`M${x} 107h9l-1.200 14h-6.600Z`, c)}${pa(`M${x} 107h9l-.300 3h-8.400Z`, '#fffaf0', 'opacity=".8"')}${ln(`M${x + 5} 109L${x + 8} 100`, '#a84f2a', 1.4)}</g>`;
+      const table = R(580.5, 62, 3, 92, '#5a3a26') + pa('M536 72Q582 34 628 72Q616 68 605 72Q594 68 582 72Q570 68 559 72Q548 68 536 72Z', '#fffaf0') + pa('M559 72Q566 48 582 53Q598 48 605 72Q594 68 582 72Q570 68 559 72Z', '#a84f2a') + glass(560, '#f1c84b', '') + glass(573, '#ef8f6b', 'b') + glass(593, '#a8cf6a', '') + R(548, 121, 68, 4, '#fffaf0', 'rx="2"') + ln('M582 125V152M568 156L582 148L596 156', '#5a3a26', 3) + '<circle class="ring" cx="582" cy="108" r="36"/>';
+      return `${ci(806, 34, 17, '#ffdf9a')}${ln('M250 30q6 -6 12 0q6 -6 12 0M700 26q5 -5 10 0q5 -5 10 0', '#7a9c9a', 1.8, 'opacity=".7"')}${pisa}${greek}${mill}${ben}${rome}${tower(436, 122, 0.95)}${hill}${court}${egg('table', 0, lab(w, 'table'), R(538, 44, 88, 112, 'transparent') + table)}${net}${racket}${egg('case', 0, lab(w, 'case'), R(268, 80, 124, 80, 'transparent') + bag)}${egg('ball', 0, lab(w, 'ball'), R(386, 136, 32, 34, 'transparent') + ball)}`;
+    },
     line(w, n) {
       const far = '#a9c3c6', mid = '#7fa3a9', win = (x, y, c, r, dx, dy, a, b, f) => { let s = ''; for (let i = 0; i < c; i++) for (let j = 0; j < r; j++) s += R(x + i * dx, y + j * dy, a, b, f); return s; };
       const rtm = R(150, 60, 30, 72, mid) + R(156, 46, 30, 40, far) + R(190, 52, 30, 80, mid) + R(184, 70, 30, 30, far) + win(154, 66, 4, 9, 6, 7, 3, 3, '#e8f1ef') + win(194, 58, 4, 10, 6, 7, 3, 3, '#e8f1ef') + R(60, 78, 26, 54, far) + R(92, 66, 20, 66, mid) + R(20, 90, 34, 42, mid) + win(24, 95, 5, 4, 6, 8, 3, 4, '#e8f1ef')
@@ -190,6 +217,8 @@ ${r} :is(.card,nav a){box-shadow:0 1px 2px ${c.sh}.05),0 14px 34px -20px ${c.sh}
     if (k === 'scales') b.querySelector('.beam').style.transform = 'rotate(0deg)';
     if (k === 'lamp') { const l = b.querySelector('.glow'); l.setAttribute('opacity', '1'); }
     if (k === 'clock') { b.querySelector('.h').style.transform = 'rotate(300deg)'; b.querySelector('.m').style.transform = 'rotate(720deg)'; }
+    const once = (c, ms) => { b.classList.remove(c); void b.offsetWidth; b.classList.add(c); setTimeout(() => b.classList.remove(c), ms); };
+    if (k === 'ball') { b.querySelector('.ball').classList.toggle('over'); once('hit', 1400); } if (k === 'case') once('pack', 900); if (k === 'table') once('cheers', 1000);
     if (k === 'train') { const t = b.querySelector('.train'), at = +t.dataset.from, far = b.gone ? at : at > 440 ? 318 : 560; b.gone = !b.gone; t.style.transform = `translateX(${far}px)`; }
   }
   function put(at) { // the same banner goes back after the page drew itself again: what was tapped stays
@@ -199,6 +228,9 @@ ${r} :is(.card,nav a){box-shadow:0 1px 2px ${c.sh}.05),0 14px 34px -20px ${c.sh}
   }
   const again = () => { paint(); if (last) put(last); };
   root.FusionLook = {
+    own(k, t) { const o = W && W[k]; return o && typeof o[t] === 'string' ? attr(o[t]) : null; },
+    list(k) { const o = W && W[k]; return Array.isArray(o) ? o.filter(x => typeof x === 'string' && /^\w+$/.test(x)) : []; }, // for example `practise`: the question types the tutor asked for, for this student only
+    // something else of this student's own, for example `where`: the lesson and the chapter of a topic
     use(w) { const v = valid(w) ? w : null; if (JSON.stringify(v) === JSON.stringify(W)) return; W = v; node = null; again(); },
     home(n, box) { last = { n: n || 0, box }; if (W) put(last); }, // box: the first thing on the start page that comes under the banner
     end(n, box) { if (!W || plain() || !W.end) return; const e = el('div', `lookend look-${W.look} noprint`, fill(pick(W.end, n - 1), n)); if (W.lang) e.lang = W.lang; box.before(e); }
