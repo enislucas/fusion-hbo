@@ -332,13 +332,14 @@ if (typeof module !== 'undefined' && module.exports) module.exports = X; else r.
   async function call(path, o = {}, again) {
     if (!key()) throw new Error('no key');
     const was = get().url, u = await where(again); if (!u) throw new Error('offline'); if (again && u === was && !root.FUSION_HUB_URL) throw new Error('offline');
-    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), o.timeout || 12000);
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), o.timeout || 12000), off = () => ctl.abort(); if (o.signal) { if (o.signal.aborted) off(); o.signal.addEventListener('abort', off); }
     try {
       const r = await fetch(u + path, { method: o.method || 'GET', headers: { 'content-type': 'application/json', 'x-fusion-key': key(), 'x-fusion-app': APP }, body: o.body ? JSON.stringify(o.body) : undefined, signal: ctl.signal, cache: 'no-store' });
       if (r.status === 401 || r.status === 403) throw new Error('key');
       const j = await r.json().catch(() => null); if (!j) throw new Error('no hub there'); if (j.now) { const off = j.now - Date.now(); if (Math.abs(off - (get().off || 0)) > 5000) set({ off: Math.abs(off) > 5000 ? off : 0 }); } return { status: r.status, j };
-    } catch (e) { if (!again && e.message !== 'key') return call(path, o, true); throw e; } finally { clearTimeout(t); }
+    } catch (e) { if (!again && e.message !== 'key' && !(o.signal && o.signal.aborted)) return call(path, o, true); throw e; } finally { clearTimeout(t); if (o.signal) o.signal.removeEventListener('abort', off); }
   }
+  async function open(path, body) { const u = await where(); if (!u) throw new Error('offline'); const r = await fetch(u + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), cache: 'no-store' }); return { status: r.status, j: await r.json().catch(() => ({})) }; } // without a key: a phone that scanned the code (pair.js)
 
   /* ---------- the store: pulled at the start and whenever the page comes back in view, pushed after every save ---------- */
   let page = null, busy = false, dirty = false, timer = null, retry = null, pulled = 0, pushed = 0, opened = null, ready = false, rev = 0; const first = new Promise(r => { opened = r; });
@@ -452,7 +453,129 @@ if (typeof module !== 'undefined' && module.exports) module.exports = X; else r.
   addEventListener('unhandledrejection', e => fault(e.reason, 'promise'));
   const say0 = console.error.bind(console); console.error = (...a) => { say0(...a); const e = a.find(x => x instanceof Error); if (e) fault(e, 'caught'); }; // caught by the page, still worth knowing
 
-  root.FusionHub = { look: f => { wearer = f; return key() ? get().look || null : null; }, trouble, scene: f => { scene = f; }, key, forget, now, on: f => fns.push(f), state: () => state, start, settled, later, answer, flush, waiting, refused, marks, photo, read, shrink, sig, idb, push };
+  root.FusionHub = { look: f => { wearer = f; return key() ? get().look || null : null; }, trouble, scene: f => { scene = f; }, key, forget, now, on: f => fns.push(f), state: () => state, start, settled, later, answer, flush, waiting, refused, marks, photo, read, shrink, sig, idb, push, room: call, open };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+/* Two devices at the same time: the question on the laptop (or iPad), the picture from the phone (or iPad). No setting: a page that shows a
+   question with a place for a picture is the screen; any other device with the same personal link can be the camera, and says so on its
+   start page. "Use my phone" on the screen shows a QR code: the phone needs no typing. Works only with a Fusion account (hub/room.js).
+   Page: FusionPair.screen({ sid, q, label, take(photo, sid, q) }), .off(), .home(box), .button(). */
+(function (root) {
+  'use strict';
+  const D = root.document, NL = D && D.documentElement.lang === 'nl', esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+  /* ---------- a QR code (byte mode, error level M, versions 1 to 10): rows of true and false ---------- */
+  function qr(text) {
+    const data = [...new TextEncoder().encode(text)], EC = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26], BL = [0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5];
+    const raw = v => { let r = (16 * v + 128) * v + 64; if (v >= 2) { const n = Math.floor(v / 7) + 2; r -= (25 * n - 10) * n - 55; if (v >= 7) r -= 36; } return Math.floor(r / 8); }, room = v => raw(v) - EC[v] * BL[v];
+    let v = 1; while (v <= 10 && room(v) < data.length + 2 + (v > 9 ? 1 : 0)) v++; if (v > 10) return null; const size = 17 + 4 * v;
+    const bits = [], put = (x, n) => { for (let i = n - 1; i >= 0; i--) bits.push((x >> i) & 1); }; put(4, 4); put(data.length, v > 9 ? 16 : 8); data.forEach(b => put(b, 8)); const cap = room(v) * 8; put(0, Math.min(4, cap - bits.length)); while (bits.length % 8) bits.push(0); for (let p = 0xec; bits.length < cap; p ^= 0xfd) put(p, 8);
+    const words = []; for (let i = 0; i < bits.length; i += 8) words.push(parseInt(bits.slice(i, i + 8).join(''), 2));
+    const mul = (x, y) => { let z = 0; for (let i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11d); z ^= ((y >>> i) & 1) * x; } return z; }, gen = []; { let r = 1; const n = EC[v]; for (let i = 0; i < n; i++) gen.push(i === n - 1 ? 1 : 0); for (let i = 0; i < n; i++) { for (let j = 0; j < n; j++) { gen[j] = mul(gen[j], r); if (j + 1 < n) gen[j] ^= gen[j + 1]; } r = mul(r, 2); } }
+    const rest = d => { const o = gen.map(() => 0); for (const b of d) { const f = b ^ o.shift(); o.push(0); gen.forEach((g, i) => { o[i] ^= mul(g, f); }); } return o; };
+    const nb = BL[v], total = raw(v), short = nb - (total % nb), len = Math.floor(total / nb), blocks = []; for (let i = 0, k = 0; i < nb; i++) { const d = words.slice(k, k += len - EC[v] + (i < short ? 0 : 1)); blocks.push([d, rest(d)]); }
+    const all = []; for (let i = 0; i <= len - EC[v]; i++) blocks.forEach(([d]) => { if (i < d.length) all.push(d[i]); }); for (let i = 0; i < EC[v]; i++) blocks.forEach(([, e]) => all.push(e[i]));
+    const M = Array.from({ length: size }, () => Array(size).fill(false)), F = M.map(r => r.map(() => false)), set = (x, y, on) => { M[y][x] = !!on; F[y][x] = true; };
+    for (let i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+    for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]]) for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) { const d = Math.max(Math.abs(dx), Math.abs(dy)), x = cx + dx, y = cy + dy; if (x >= 0 && x < size && y >= 0 && y < size) set(x, y, d !== 2 && d !== 4); }
+    const pos = []; if (v > 1) { const n = Math.floor(v / 7) + 2, step = Math.ceil((v * 4 + 4) / (n * 2 - 2)) * 2; for (let i = 0, p = size - 7; i < n - 1; i++, p -= step) pos.unshift(p); pos.unshift(6); }
+    pos.forEach((y, i) => pos.forEach((x, j) => { if ((i === 0 && j === 0) || (i === 0 && j === pos.length - 1) || (i === pos.length - 1 && j === 0)) return; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) set(x + dx, y + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1); }));
+    const format = m => { let r = m; for (let i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537); const b = ((m << 10) | r) ^ 0x5412, bit = i => (b >>> i) & 1; for (let i = 0; i <= 5; i++) set(8, i, bit(i)); set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8)); for (let i = 9; i < 15; i++) set(14 - i, 8, bit(i)); for (let i = 0; i < 8; i++) set(size - 1 - i, 8, bit(i)); for (let i = 8; i < 15; i++) set(8, size - 15 + i, bit(i)); set(8, size - 8, 1); }; // level M is 00
+    if (v >= 7) { let r = v; for (let i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11) * 0x1f25); const b = (v << 12) | r; for (let i = 0; i < 18; i++) { const x = size - 11 + (i % 3), y = Math.floor(i / 3); set(x, y, (b >>> i) & 1); set(y, x, (b >>> i) & 1); } }
+    format(0); let k = 0; for (let right = size - 1; right >= 1; right -= 2) { if (right === 6) right = 5; for (let n = 0; n < size; n++) for (let j = 0; j < 2; j++) { const x = right - j, up = ((right + 1) & 2) === 0, y = up ? size - 1 - n : n; if (!F[y][x] && k < all.length * 8) { M[y][x] = !!((all[k >> 3] >>> (7 - (k & 7))) & 1); k++; } } }
+    const MASK = [(x, y) => (x + y) % 2, (x, y) => y % 2, x => x % 3, (x, y) => (x + y) % 3, (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2, (x, y) => ((x * y) % 2) + ((x * y) % 3), (x, y) => (((x * y) % 2) + ((x * y) % 3)) % 2, (x, y) => (((x + y) % 2) + ((x * y) % 3)) % 2], flip = m => { for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (!F[y][x] && !MASK[m](x, y)) M[y][x] = !M[y][x]; };
+    const cost = () => { let c = 0, dark = 0; const line = g => { for (let i = 0; i < size; i++) { let run = 0, was = null, s = ''; for (let j = 0; j < size; j++) { const b = g(i, j); s += b ? 1 : 0; if (b === was) { run++; if (run === 5) c += 3; else if (run > 5) c++; } else { was = b; run = 1; } } for (let p = -1; (p = s.indexOf('1011101', p + 1)) >= 0;) if (/^0*$/.test(s.slice(Math.max(0, p - 4), p)) || /^0*$/.test(s.slice(p + 7, p + 11))) c += 40; } }; line((i, j) => M[i][j]); line((i, j) => M[j][i]);
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { if (M[y][x]) dark++; if (x && y && M[y][x] === M[y - 1][x] && M[y][x] === M[y][x - 1] && M[y][x] === M[y - 1][x - 1]) c += 3; } return c + Math.floor(Math.abs(dark * 20 - size * size * 10) / (size * size)) * 10; };
+    let best = 0, low = Infinity; for (let m = 0; m < 8; m++) { flip(m); format(m); const c = cost(); if (c < low) { low = c; best = m; } flip(m); } flip(best); format(best); return M;
+  }
+  const qrSvg = (text, px = 232) => { const m = qr(text); if (!m) return ''; const n = m.length + 8; return `<svg viewBox="0 0 ${n} ${n}" width="${px}" height="${px}" shape-rendering="crispEdges" role="img" aria-label="QR"><rect width="${n}" height="${n}" fill="#fff"/><path fill="#111" d="${m.map((r, y) => r.map((b, x) => (b ? `M${x + 4} ${y + 4}h1v1h-1z` : '')).join('')).join('')}"/></svg>`; };
+  if (!D) { module.exports = { qr }; return; }
+
+  const NAME = NL ? { laptop: 'laptop', iPad: 'iPad', tablet: 'tablet', phone: 'telefoon' } : { laptop: 'laptop', iPad: 'iPad', tablet: 'tablet', phone: 'phone' };
+  const T = NL ? { use: 'Gebruik mijn telefoon', linked: 'Telefoon verbonden', head: 'Je telefoon als camera', how: ['Open de camera van je telefoon.', 'Richt hem op dit vierkant en tik op de link.', 'Maak de foto. Hij komt hier vanzelf bij de vraag.'], open: 'Staat Fusion al op je telefoon? Open het daar: de knop staat bovenaan.', close: 'Sluiten', busy: 'Eén moment…', off: 'Je telefoon kan nu niet verbinden. Probeer het straks opnieuw, of gebruik “Foto toevoegen”.', on: 'Je telefoon is verbonden. Maak de foto daar: hij komt hier vanzelf bij de vraag.', other: 'Een andere telefoon verbinden',
+    at: (k, q) => `Je ${k} is bij vraag ${q}`, take: 'Maak een foto', pick: 'Kies een foto', send: k => `Maak hier de foto van je blaadje. Hij komt vanzelf op je ${k}.`, title: k => `Camera voor je ${k}`, q: q => `Vraag ${q}`, done: 'Klaar', sending: 'Versturen…', there: k => `Op je ${k}`, fail: 'Niet verstuurd. Tik om het opnieuw te proberen.', bad: 'Dit is geen foto die Fusion kan lezen.', none: 'Open een vraag op je laptop of iPad. Dan maak je hier de foto.', link: 'Verbinden met je laptop…', old: 'Deze code is niet meer geldig. Druk op je laptop nog een keer op “Gebruik mijn telefoon”.', net: 'Geen verbinding. Controleer je internet en probeer het opnieuw.', again: 'Opnieuw' }
+    : { use: 'Use my phone', linked: 'Phone connected', head: 'Your phone as the camera', how: ['Open the camera of your phone.', 'Point it at this square and tap the link.', 'Take the picture. It lands here, at this question, by itself.'], open: 'Is Fusion on your phone already? Just open it there: the button is at the top.', close: 'Close', busy: 'One moment…', off: 'Your phone cannot connect right now. Try again later, or use "Add picture".', on: 'Your phone is connected. Take the picture there: it lands here by itself.', other: 'Connect another phone',
+      at: (k, q) => `Your ${k} is at question ${q}`, take: 'Take a picture', pick: 'Choose a photo', send: k => `Take the picture of your paper here. It goes to your ${k} by itself.`, title: k => `Camera for your ${k}`, q: q => `Question ${q}`, done: 'Done', sending: 'Sending…', there: k => `On your ${k}`, fail: 'Not sent. Tap to try again.', bad: 'This is not a photo Fusion can read.', none: 'Open a question on your laptop or iPad. Then you take the picture here.', link: 'Connecting to your laptop…', old: 'This code is not valid any more. Press "Use my phone" on your laptop once more.', net: 'No connection. Check your internet and try again.', again: 'Try again' };
+  const CAM = s => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-2.5h6L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg>`, PH = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>';
+  const css = `
+.prbtn{display:inline-flex;align-items:center;gap:8px;border:1px solid rgba(36,34,31,.17)!important;background:transparent!important;color:var(--ink)!important;border-radius:999px;padding:8px 18px;font:inherit;font-size:15px;font-weight:500;cursor:pointer}.prbtn:hover{background:rgba(36,34,31,.05)!important}.prbtn.on{color:var(--ok)!important;border-color:var(--ok)!important}
+dialog.prd{border:0;border-radius:24px;padding:28px 30px;max-width:640px;width:calc(100% - 24px);background:var(--card);color:var(--ink);box-shadow:0 24px 80px rgba(40,30,20,.3);font-size:16px;line-height:1.55}dialog.prd::backdrop{background:rgba(45,38,30,.42)}.prd h2{margin:0 0 14px;font-size:24px;letter-spacing:-.02em}.prq{display:flex;gap:26px;align-items:center;flex-wrap:wrap}.prq svg{border-radius:18px;display:block}.prq ol{margin:0;padding-left:22px;flex:1 1 220px;font-size:17px}.prq li{margin:8px 0}.prwait{width:232px;height:232px;border-radius:18px;background:rgba(60,45,30,.06);display:grid;place-items:center;color:var(--mut)}
+.prcard{display:flex;gap:16px 24px;align-items:center;flex-wrap:wrap;justify-content:space-between;border:1.5px solid var(--ok)!important}.prcard h2{margin:0 0 2px!important}
+.prcam{position:fixed;inset:0;z-index:80;background:var(--bg);color:var(--ink);display:flex;flex-direction:column;padding:max(16px,env(safe-area-inset-top)) 20px max(20px,env(safe-area-inset-bottom));overflow:auto;font:17px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}.prcam .top{display:flex;justify-content:space-between;align-items:center;color:var(--mut);font-size:15px}.prcam .top button{background:none!important;border:0!important;color:var(--ink)!important;font-size:17px;font-weight:600;padding:10px 4px}
+.prcam .mid{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;padding:20px 0}.prcam .n{font-size:44px;font-weight:650;letter-spacing:-.03em;line-height:1.1}.prcam .big{font-size:inherit;margin:0;letter-spacing:0;line-height:inherit}.prshot{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;width:190px;height:190px;border-radius:50%;background:var(--ink);color:#fff;font-weight:600;font-size:18px;margin:26px 0 10px;cursor:pointer;box-shadow:0 18px 40px -16px rgba(40,30,20,.55)}.prshot:active{transform:scale(.97)}.prpick{padding:10px;color:var(--mut);text-decoration:underline;text-underline-offset:3px;cursor:pointer;font-size:15px}
+.prpics{display:grid;gap:10px;width:100%;max-width:420px;margin:0 auto}.prpics>div{display:flex;gap:14px;align-items:center;background:var(--card);border-radius:16px;padding:8px 14px 8px 8px}.prpics img{width:56px;height:56px;object-fit:cover;border-radius:10px}.prpics .ok{color:var(--ok);font-weight:600}.prpics button{background:none!important;border:0!important;color:var(--bad)!important;padding:0;text-align:left;font:inherit}
+@media (max-width:640px){.prscreen{display:none!important}}@media print{.prscreen,.prcard{display:none!important}}
+@media (prefers-reduced-motion:no-preference){.prcam .n.new{animation:prn .35s ease both}@keyframes prn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}}`;
+  { const s = D.createElement('style'); s.textContent = css; D.head.append(s); }
+
+  /* ---------- the room: one request that waits for news, sent again as soon as it comes back or something changes here ---------- */
+  const H = root.FusionHub, me = Math.random().toString(36).slice(2, 14).padEnd(12, '0'), touch = root.matchMedia('(pointer:coarse)').matches || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform)), small = Math.min(root.screen.width, root.screen.height) < 600;
+  const kind = /iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1) ? 'iPad' : touch && small ? 'phone' : touch && !root.matchMedia('(any-pointer:fine)').matches ? 'tablet' : 'laptop', canCam = kind !== 'laptop';
+  let at = null, cam = false, box = null, view = { others: [], photos: [], waiting: [] }, rev = 0, got = [], ctl = null, on = false, soon = null, dead = 0, hidden = 0, inRoom = false; const taken = new Set();
+  const wanted = () => !!(H && H.room && H.key() && Date.now() > dead) && (at ? !(hidden && Date.now() - hidden > 15 * 60e3) : (cam || (box && canCam)) && !D.hidden);
+  const say = () => ({ dev: me, kind, at: at && { sid: at.sid, q: at.q, label: at.label }, cam, since: rev, got });
+  async function loop() {
+    if (on) return; on = true; let slow = 1500;
+    while (wanted()) {
+      ctl = new AbortController(); const sent = got.slice();
+      try { const r = await H.room('/room', { method: 'POST', body: say(), timeout: 40000, signal: ctl.signal }); if (r.status === 404 || r.status === 401) { dead = Date.now() + 10 * 60e3; break; } if (r.status !== 200) throw new Error('hub ' + r.status); inRoom = true; got = got.filter(x => !sent.includes(x)); rev = r.j.rev; view = r.j; slow = 1500; paint(); await collect(); }
+      catch (e) { if (e && e.message === 'key') break; if (ctl.signal.aborted) continue; await new Promise(z => setTimeout(z, slow)); slow = Math.min(20000, slow * 2); }
+    }
+    on = false; ctl = null; if (inRoom && !wanted() && !asleep()) leave();
+  }
+  const asleep = () => cam && D.hidden; // the camera of the phone is open over this page: the hub waits for it
+  const kick = () => { clearTimeout(soon); soon = setTimeout(() => { if (!wanted()) { if (ctl) ctl.abort(); else if (inRoom && !asleep()) leave(); return; } if (on) { if (ctl) ctl.abort(); } else loop(); }, 120); }; // several changes at once are one
+  const leave = () => { inRoom = false; view = { others: [], photos: [], waiting: [] }; H.room('/room', { method: 'POST', body: { dev: me, bye: true }, timeout: 8000 }).catch(() => {}); };
+  async function collect() { // pictures for this screen
+    for (const p of view.photos || []) { if (taken.has(p.id)) { if (!got.includes(p.id)) got.push(p.id); continue; } if (!at) return; const r = await H.room('/room/photo?id=' + encodeURIComponent(p.id), { timeout: 30000 }); if (r.status !== 200) { if (r.status === 404) taken.add(p.id); continue; } taken.add(p.id); got.push(p.id); try { if (at) at.take(r.j.data, p.sid, p.q); } catch (e) { console.error(e); } }
+  }
+  D.addEventListener('visibilitychange', () => { hidden = D.hidden ? Date.now() : 0; if (!D.hidden || !at) kick(); }); root.addEventListener('pagehide', () => { if (inRoom) leave(); }); root.addEventListener('pageshow', e => { if (e.persisted) kick(); });
+
+  /* ---------- the screen: the button next to "Add picture", and the code for the phone ---------- */
+  const cams = () => view.others.filter(o => o.cam), screens = () => view.others.filter(o => o.at).sort((x, y) => y.t - x.t);
+  const button = () => (H && H.key() && kind !== 'phone' ? `<button type="button" class="prbtn prscreen" id="usephone">${PH}<span>${T.use}</span></button>` : '');
+  let dlg = null, joined = 0;
+  function paintButton() { const b = D.getElementById('usephone'); if (!b) return; const n = cams().length; b.classList.toggle('on', n > 0); b.querySelector('span').textContent = n ? T.linked : T.use; b.onclick = dialog; if (dlg && dlg.open && n > joined) dlg.close(); joined = n; }
+  async function dialog() {
+    if (!dlg) { dlg = D.createElement('dialog'); dlg.className = 'prd noprint'; D.body.append(dlg); dlg.onclick = e => { if (e.target === dlg) dlg.close(); }; }
+    joined = cams().length; const shut = `<div class="row" style="margin-top:20px"><button type="button" class="ghost" data-x="1">${T.close}</button></div>`, wire = () => { dlg.querySelector('[data-x]').onclick = () => dlg.close(); };
+    const code = async () => { dlg.innerHTML = `<h2>${T.head}</h2><div class="prq"><div class="prwait">${T.busy}</div><ol>${T.how.map(x => `<li>${x}</li>`).join('')}</ol></div><div class="mut small" style="margin-top:16px">${T.open}</div>${shut}`; wire(); let c = null; try { const r = await H.room('/room/pair', { method: 'POST', body: {} }); c = r.status === 200 ? r.j.code : null; } catch (e) {} const w = dlg.querySelector('.prwait'); if (!w) return; if (!c) { w.innerHTML = `<div style="padding:16px;font-size:15px">${T.off}</div>`; return; } w.outerHTML = `<div class="prcode" data-link="${esc(root.location.href.split('#')[0].split('?')[0] + '#pair=' + c)}">${qrSvg(root.location.href.split('#')[0].split('?')[0] + '#pair=' + c)}</div>`; };
+    if (joined) { dlg.innerHTML = `<h2>${T.linked}</h2><div>${T.on}</div><div class="row" style="margin-top:20px"><button type="button" data-x="1">${T.close}</button><button type="button" class="ghost" data-n="1">${T.other}</button></div>`; wire(); dlg.querySelector('[data-n]').onclick = code; } else code(); dlg.showModal();
+  }
+
+  /* ---------- the camera ---------- */
+  let C = null, pics = [];
+  function card() { // on the start page of the phone or iPad
+    if (!box || !D.body.contains(box)) return; const s = canCam && !cam ? screens()[0] : null, k = s ? `${s.dev}|${s.at.q}` : ''; if ((box.dataset.k || '') === k) return; box.dataset.k = k;
+    box.innerHTML = s ? `<div class="card prcard"><div><h2>${T.at(NAME[s.kind], s.at.q)}</h2><div class="mut">${T.send(NAME[s.kind])}</div></div><button type="button" id="prgo">${T.take}</button></div>` : ''; if (s) box.querySelector('#prgo').onclick = openCam;
+  }
+  function openCam() { if (C) return; cam = true; pics = []; C = D.createElement('div'); C.className = 'prcam noprint'; C.setAttribute('role', 'dialog'); C.setAttribute('aria-modal', 'true'); D.body.append(C); D.documentElement.style.overflow = 'hidden'; card(); paintCam(true); kick(); }
+  function closeCam() { if (!C) return; C.remove(); C = null; cam = false; D.documentElement.style.overflow = ''; pics.forEach(p => URL.revokeObjectURL(p.url)); if (box) box.dataset.k = '-'; card(); kick(); }
+  function paintCam(first) {
+    if (!C) return; const s = screens()[0], k = s ? NAME[s.kind] : NAME.laptop, id = s ? `${s.dev}|${s.at.sid}|${s.at.q}` : inRoom ? '-' : '?';
+    if (C.dataset.k !== id) { C.dataset.k = id; const w = s || {}, inp = more => `<input type="file" accept="image/*" ${more} style="position:absolute;width:1px;height:1px;opacity:0" data-f="1">`;
+      C.innerHTML = `<div class="top"><span>${T.title(k)}</span><button type="button" data-c="1">${T.done}</button></div><div class="mid">${s ? `<div class="n${first ? '' : ' new'}">${T.q(w.at.q)}</div>${w.at.label ? `<div style="color:var(--mut)">${esc(w.at.label)}</div>` : ''}<label class="prshot">${CAM(46)}<span>${T.take}</span>${inp('capture="environment"')}</label><label class="prpick">${T.pick}${inp('multiple')}</label>` : `<div style="font-size:20px;max-width:320px">${inRoom ? T.none : T.link}</div>`}</div><div class="prpics" role="status"></div>`;
+      C.querySelector('[data-c]').onclick = closeCam; C.querySelectorAll('[data-f]').forEach(i => { i.onchange = () => { const fs = [...i.files].slice(0, 3); i.value = ''; fs.forEach(f => shoot(f, s)); }; }); }
+    for (const p of pics) if (p.state === 'sent' && p.id && !(view.waiting || []).includes(p.id) && rev >= p.rev) p.state = 'there';
+    const L = C.querySelector('.prpics'); if (L) { L.innerHTML = pics.slice(-3).reverse().map(p => `<div><img src="${p.url}" alt=""><span>${T.q(p.s.at.q)}<br>${p.state === 'there' ? `<span class="ok">✓ ${T.there(NAME[p.s.kind])}</span>` : p.state === 'fail' ? `<button type="button" data-r="${pics.indexOf(p)}">${T.fail}</button>` : p.state === 'bad' ? `<span class="bad">${T.bad}</span>` : `<span class="mut">${T.sending}</span>`}</span></div>`).join(''); L.querySelectorAll('[data-r]').forEach(b => { b.onclick = () => post(pics[+b.dataset.r]); }); }
+  }
+  async function shoot(f, s) { const p = { s, url: URL.createObjectURL(f), state: 'busy', data: null, id: null, rev: 0 }; pics.push(p); paintCam(); try { p.data = await H.shrink(f); } catch (e) { p.state = 'bad'; H.trouble('photo', { msg: 'not a photo', file: [f.type, f.size] }); return paintCam(); } post(p); }
+  async function post(p) {
+    p.state = 'busy'; paintCam(); const now = screens().find(x => x.at && x.at.sid === p.s.at.sid) || p.s;
+    try { const r = await H.room('/room/send', { method: 'POST', body: { dev: me, to: now.dev, sid: p.s.at.sid, q: p.s.at.q, photo: p.data }, timeout: 45000 }); if (r.status !== 200) throw new Error('hub ' + r.status); p.id = r.j.id; p.rev = r.j.rev; p.state = 'sent'; kick(); } catch (e) { p.state = 'fail'; }
+    paintCam();
+  }
+  const paint = () => { paintButton(); card(); paintCam(); };
+
+  /* ---------- the phone comes in with the code: #pair=..., and after that as #u=...&cam=1 ---------- */
+  function arrive() {
+    const m = root.location.hash.match(/[#&]pair=([\w-]{22})/), c = /[#&]cam=1/.test(root.location.hash); if (!m && !c) return; root.history.replaceState(null, '', root.location.pathname + root.location.search);
+    if (c) { if (H.key()) openCam(); return; } const o = D.createElement('div'); o.className = 'prcam'; D.body.append(o); const tell = (t, b) => { o.innerHTML = `<div class="mid"><div style="font-size:20px;max-width:320px">${t}</div>${b ? `<button type="button" style="margin-top:14px">${b}</button>` : ''}</div>`; };
+    const go = async () => { tell(T.link); let r = null; try { r = await H.open('/pair', { code: m[1] }); } catch (e) {} if (r && r.status === 200 && r.j.key) { root.location.hash = `#u=${r.j.key}&cam=1`; root.location.reload(); return; } if (r) { tell(T.old, T.close); o.querySelector('button').onclick = () => { o.remove(); if (H.key()) openCam(); }; } else { tell(T.net, T.again); o.querySelector('button').onclick = go; } }; go();
+  }
+  root.FusionPair = { qr, qrSvg, button, kind,
+    screen: o => { at = o; box = null; paintButton(); kick(); }, off: () => { if (at || box) { at = null; box = null; kick(); } if (dlg && dlg.open) dlg.close(); }, home: b => { at = null; box = b || null; if (b) { b.dataset.k = '-'; card(); } kick(); } };
+  if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', arrive); else setTimeout(arrive, 0);
 })(typeof window !== 'undefined' ? window : globalThis);
 
 /* The look of one student's Fusion: colours, a drawing with something to tap, and a few personal lines on the start page.
@@ -973,11 +1096,12 @@ class Session {
     this.pack = o.pack; this.mode = o.mode; this.r = rngFrom(o.seed || 1); this.cal = o.calib || loadCalib(o.pack); this.ab = o.ab;
     this.fixed = o.items || null; this.n = this.fixed ? this.fixed.length : o.n || 12; this.items = []; this.given = 0;
     this.hist = o.hist || { fams: {}, slips: {} }; this.recent = []; this.due = []; this.open = null; this.only = o.only || null; // only: practise one topic
+    this.quiz = o.quiz || null; // three quick questions: { full: [topics that are filled], last: [types of the last ones] }
   }
   need(t) { const k = this.pack.EXAM[t]; return k * (1 - topicP(this.pack, this.cal, t, this.ab.at(t).mean)); } // exam questions she would lose in this topic
   next() {
     if (this.given >= this.n) return null;
-    if (this.fixed) return this.fixed[this.given++];
+    if (this.fixed) return this.fixed[this.given++]; if (this.quiz) return this.quick();
     const fams = this.pack.BANK.filter(f => !this.only || f.topic === this.only), keep = Math.min(5, fams.length - 2), maxNeed = Math.max(...this.ab.topics.map(t => this.need(t))), seenTopic = {};
     this.items.forEach(it => { seenTopic[it.topic] = (seenTopic[it.topic] || 0) + 1; });
     const lastTopics = this.items.slice(-2).map(it => it.topic), topSlips = Object.entries(this.hist.slips || {}).filter(([, n]) => n >= 2).map(([s]) => s);
@@ -1003,6 +1127,13 @@ class Session {
       it.thAt = this.ab.at(f.topic).mean; it.pAt = pRight(it.thAt, this.cal[f.id].mu, 0.25); return it;
     }
     return null;
+  }
+  /* a quick question: little to read, a topic that is not filled yet first, three different topics, about three out of four right */
+  quick() {
+    const met = this.items.map(i => i.topic), used = this.items.map(i => i.fam), { full = [], last = [] } = this.quiz, long = it => (it.stem + ' ' + (it.ctxHtml || '')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length;
+    const list = this.pack.BANK.map(f => { const a = this.ab.at(f.topic), k = this.cal[f.id], p = pRight(a.mean, k.mu, 0.25, k.sd); return { f, s: -1.1 * Math.abs(p - 0.76) + (full.includes(f.topic) ? 0 : 0.35) - (met.includes(f.topic) ? 3 : 0) - (last.includes(f.id) ? 0.9 : 0) - (used.includes(f.id) ? 5 : 0) + 0.45 * this.r() }; }).sort((x, y) => y.s - x.s); let best = null, size = Infinity;
+    for (const { f, s } of list.slice(0, 30)) { let it; try { it = makeItem(this.pack, f, this.r); } catch (e) { continue; } const n = long(it), hit = met.includes(f.topic) ? 1e6 : 0; if (n + hit < size) { best = it; size = n + hit; } if (size <= 450) break; }
+    if (best) { this.given++; best.thAt = this.ab.at(best.topic).mean; best.pAt = pRight(best.thAt, this.cal[best.fam].mu, 0.25); } return best;
   }
   /* pick = 0..3 or null (blank); sure = 'sure' | 'half' | 'guess' | null */
   answer(it, pick, sure, secs) {
@@ -1061,6 +1192,78 @@ const api = { rngFrom, IRT, pRight, info, Ability, defaultCalib, loadCalib, topi
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.FusionEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 
+/* The soft start, the same on every page: a card with "3 quick questions", one question on the screen with one tap to answer it, the
+   end of the three, and the bar: one piece per topic, filled when the last answer on that topic was right. No points, no levels, no streaks.
+   The page gives the questions and keeps the answers (index.html: quiz.js; cat.html: engine.js); this file only draws them. */
+(function (root) {
+  'use strict';
+  const D = root.document, NL = D && D.documentElement.lang === 'nl', esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]), LET = 'ABCD';
+  const T = NL ? {
+    title: 'Drie snelle vragen', text: 'Tik op een antwoord en zie meteen hoe het zit. Ongeveer twee minuten.', start: 'Start', none: n => `${n} onderwerpen. Elk onderwerp dat je goed hebt, vult een stukje.`, some: (a, n) => `${a} van de ${n} onderwerpen goed`, all: n => `Alle ${n} onderwerpen goed`,
+    known: 'Dit weet je al', dunno: 'Ik weet het niet', stop: 'Stop', of: (i, n) => `Vraag ${i} van ${n}`, right: 'Goed', wrong: k => `Het is ${k}`, next: 'Volgende', last: 'Klaar', steps: 'Bekijk de uitleg', sol: 'Uitleg', score: (a, n) => (a === n ? `Alle ${NUM[n] || n} goed` : a ? `${a} van de ${n} goed` : 'Deze keer nog geen goed'), zero: 'Daar is dit voor: nu weet je waar je kunt winnen.', more: 'Nog drie', round: 'Een langere ronde', home: 'Naar de startpagina', again: 'De vragen nog eens bekijken', yours: 'Jouw antwoord', open: 'opengelaten' }
+    : { title: '3 quick questions', text: 'Tap an answer and see right away how it works. About two minutes.', start: 'Start', none: n => `${n} topics. Every topic you get right fills a piece.`, some: (a, n) => `${a} of ${n} topics right`, all: n => `All ${n} topics right`,
+      known: 'Already known', dunno: 'I do not know', stop: 'Stop', of: (i, n) => `Question ${i} of ${n}`, right: 'Right', wrong: k => `It is ${k}`, next: 'Next', last: 'Done', steps: 'See the steps', sol: 'Solution', score: (a, n) => (a === n ? (n > 1 ? `All ${NUM[n] || n} right` : 'Right') : a ? `${a} of ${n} right` : 'None right this time'), zero: 'That is what this is for: now you know where you can win.', more: '3 more', round: 'A longer round', home: 'To the start page', again: 'Look at the questions again', yours: 'Your answer', open: 'left open' };
+  const NUM = NL ? { 2: 'twee', 3: 'drie' } : { 2: 'two', 3: 'three' };
+  const css = `
+.qkbar{display:flex;gap:4px;margin:18px 0 8px;max-width:520px}.qkbar i{flex:1;height:8px;border-radius:99px;background:rgba(60,45,30,.12)}.qkbar i.on{background:var(--ok)}
+.qkhead{display:flex;align-items:center;justify-content:space-between;min-height:44px;margin:0 4px 4px}.qkdots{display:flex;gap:8px;align-items:center}.qkdots i{width:10px;height:10px;border-radius:50%;box-shadow:inset 0 0 0 1.5px rgba(60,45,30,.35)}.qkdots i.now{background:var(--ink);box-shadow:none}.qkdots i.y{background:var(--ok);box-shadow:none}.qkdots i.n{background:rgba(60,45,30,.28);box-shadow:none}
+.qk .qkstop{background:none;border:0;color:var(--mut);padding:10px 4px;font-size:15px}.qk .qkstop:hover:not(:disabled){background:none;color:var(--ink)}
+body:has(.qk) #fusion-evidence{display:none}.qk .qtext{font-size:18px;line-height:1.55}.qkknown{margin:14px 0 2px;padding:10px 14px;border-radius:14px;background:rgba(60,45,30,.05);font-size:16px;overflow-x:auto}.qkknown .mut{font-size:13.5px;display:block}.qkknown div+div{margin-top:4px}
+.qkask{font-size:18px;font-weight:600;letter-spacing:-.01em;line-height:1.4;margin:18px 0 12px}
+.qkopts{display:grid;gap:10px}.qk button.qo{display:flex;gap:14px;align-items:center;width:100%;min-height:56px;text-align:left;padding:12px 16px;border:1px solid var(--edge);border-radius:16px;background:#fff;color:var(--ink);font:inherit;font-size:17px;font-weight:400;line-height:1.4;transition:background .15s,border-color .15s,transform .12s;-webkit-tap-highlight-color:transparent}
+.qk button.qo:hover:not(:disabled){background:#fdfaf5;border-color:#c8ad8c}.qk button.qo:active:not(:disabled){transform:scale(.99)}.qk button.qo:disabled{opacity:1;cursor:default}
+.qo .k{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:600;color:var(--mut);box-shadow:inset 0 0 0 1px var(--edge)}.qo>span{min-width:0;overflow-x:auto;overflow-wrap:anywhere}
+.qo .qwhy{display:block;font-size:15px;color:var(--mut);margin-top:3px}.qk button.qo.y{border-color:var(--ok);background:#eef3ea}.qo.y .k{background:var(--ok);color:#fff;box-shadow:none}.qk button.qo.n{border-color:var(--bad);background:#f9eeea}.qo.n .k{background:var(--bad);color:#fff;box-shadow:none}.qk button.qo.dim{opacity:.5}
+.qkres{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:16px;min-height:46px}.qkres b{font-size:18px}.qkres button{min-width:120px}.qkdk{margin-top:10px}.qk .qkdk button{background:none;border:0;color:var(--mut);padding:10px 4px;font-size:15px}.qk .qkdk button:hover{color:var(--ink);background:none}
+.qkend h2{font-size:34px;font-weight:650;letter-spacing:-.028em;line-height:1.15;margin:0 0 6px}.qklist{margin:14px 0 4px;display:grid;gap:6px;font-size:17px}.qklist .ok,.qklist .bad{display:inline-block;width:1.5em}.qkagain .card,.qkagain .q3{margin:14px 0 0;padding-top:14px;border-top:1px solid var(--line)}
+.pex{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;border-top:1px solid var(--line);padding:14px 0 0;margin-top:14px}.pex>div:first-child{flex:0 1 300px}.pex .row{margin:0}
+@media (prefers-reduced-motion:no-preference){.qkbar i.new{animation:qkfill .7s .25s cubic-bezier(.2,.8,.2,1) both}.qkbar i.new+i.new{animation-delay:.45s}.qk .qkin{animation:qkin .28s ease both}.qk button.qo.y{animation:qkpop .3s ease}}
+@keyframes qkfill{from{background:rgba(60,45,30,.12);transform:scaleY(1)}55%{transform:scaleY(1.9)}to{background:var(--ok);transform:scaleY(1)}}@keyframes qkin{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}@keyframes qkpop{40%{transform:scale(1.012)}}
+@media (max-width:560px){.qk .qtext,.qkask{font-size:17px}.qk button.qo{padding:12px 13px;gap:11px;font-size:16.5px}.qkres button{min-width:108px}}
+@media print{.qkbar,.qkhead{display:none}}`;
+  if (D && !D.getElementById('qk-css')) { const s = D.createElement('style'); s.id = 'qk-css'; s.textContent = css; D.head.append(s); }
+
+  /* topics: [{ id, name }]; full: [ids that are filled]; fresh: [ids that were filled just now] */
+  const bar = (topics, full, fresh = []) => { const on = topics.filter(t => full.includes(t.id)), a = on.length, n = topics.length, order = [...on.filter(t => !fresh.includes(t.id)), ...on.filter(t => fresh.includes(t.id)), ...topics.filter(t => !full.includes(t.id))], say = a === n ? T.all(n) : a ? T.some(a, n) : T.none(n);
+    return `<div class="qkbar" role="img" aria-label="${esc(say)}">${order.map(t => `<i class="${full.includes(t.id) ? 'on' : ''}${fresh.includes(t.id) && full.includes(t.id) ? ' new' : ''}" title="${esc(t.name)}"></i>`).join('')}</div><div class="mut small">${say}</div>`; };
+  const card = (topics, full) => `<div class="card" id="qkcard"><h2>${T.title}</h2><div>${T.text}</div>${bar(topics, full)}<div class="row"><button id="quick">${T.start}</button></div></div>`;
+  const known = list => (list && list.length ? `<div class="qkknown"><span class="mut">${T.known}</span>${list.map(g => `<div>${g.label}${/[?.:]$/.test(g.label) ? '' : ':'} ${g.html}</div>`).join('')}</div>` : '');
+  /* one finished question, to read again */
+  const seen = (q, i) => `<div class="q3"><div class="eyebrow">${T.of(i + 1, q.of)} · ${esc(q.name)}</div>${q.study ? `<div class="study">${q.study}</div>` : ''}<div class="qtext">${q.html}</div>${q.ask ? `<div class="qkask">${q.ask}</div>` : ''}<div class="qk qkopts">${q.opts.map((o, j) => opt(q, o, j, true)).join('')}</div><div class="sol"><b>${T.sol}</b>${q.sol()}</div></div>`;
+  const opt = (q, o, j, done) => `<button type="button" class="qo${done ? (j === q.key ? ' y' : j === q.pick ? ' n' : ' dim') : ''}" data-qo="${j}" ${done ? 'disabled' : ''}><span class="k">${LET[j]}</span><span>${o.html}${done && j === q.pick && j !== q.key && o.why ? `<span class="qwhy">${o.why}</span>` : ''}</span></button>`;
+
+  /* o: { n, topics, full (before), next() -> question or null, answer(q, pick or null, secs), end() -> filled topics now, draw(html, wide), more(), round(), home(), cheer(box) }
+     a question: { topic, name, html, study, ask, opts: [{ html, why }], key, sol() } */
+  function run(o) {
+    const done = [], $ = s => D.querySelector(s); let q = null, t0 = 0, busy = false;
+    const keys = e => { if (!$('.qk')) return D.removeEventListener('keydown', keys); if (e.ctrlKey || e.metaKey || e.altKey || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return; const j = 'abcd'.indexOf(e.key.toLowerCase()), k = '1234'.indexOf(e.key), x = j >= 0 ? j : k; if (q && q.pick === undefined && x >= 0 && x < q.opts.length) { e.preventDefault(); tap(x); } else if (e.key === 'Enter' && $('#qknx') && e.target.tagName !== 'BUTTON') { e.preventDefault(); $('#qknx').click(); } };
+    D.addEventListener('keydown', keys);
+    const dots = () => Array.from({ length: o.n }, (_, i) => `<i class="${i < done.length ? (done[i].ok ? 'y' : 'n') : i === done.length ? 'now' : ''}"></i>`).join('');
+    function next() {
+      q = o.next(); if (!q) return end(); q.of = o.n; q.pick = undefined; busy = false;
+      o.draw(`<div class="qk"><div class="qkhead noprint"><div class="qkdots" role="img" aria-label="${T.of(done.length + 1, o.n)}">${dots()}</div><button type="button" class="qkstop" id="qkstop">${T.stop}</button></div>
+        <div class="qkin">${q.study ? `<div class="card study">${q.study}</div>` : ''}<div class="card"><div class="eyebrow">${esc(q.name)}</div><div class="qtext">${q.html}</div>${q.ask ? `<div class="qkask">${q.ask}</div>` : '<div style="height:16px"></div>'}<div class="qkopts">${q.opts.map((x, j) => opt(q, x, j)).join('')}</div>
+        <div class="qkdk" id="qkdk"><button type="button">${T.dunno}</button></div><div id="qkres" role="status"></div></div></div></div>`);
+      t0 = Date.now(); root.scrollTo(0, 0); $('#qkstop').onclick = () => o.home(); $('#qkdk button').onclick = () => tap(null); D.querySelectorAll('.qk [data-qo]').forEach(b => { b.onclick = () => tap(+b.dataset.qo); });
+    }
+    function tap(j) {
+      if (busy || !q) return; busy = true; q.pick = j; q.ok = j === q.key; o.answer(q, j, Math.round((Date.now() - t0) / 1000)); done.push(q); const last = done.length >= o.n;
+      D.querySelectorAll('.qk .qkopts').forEach(b => { b.innerHTML = q.opts.map((x, i) => opt(q, x, i, true)).join(''); }); $('.qkdots').innerHTML = dots().replace(' class="now"', ' class=""'); $('#qkdk').remove();
+      $('#qkres').innerHTML = `<div class="qkres"><b class="${q.ok ? 'ok' : 'bad'}">${q.ok ? `✓ ${T.right}` : T.wrong(LET[q.key])}</b><button type="button" id="qknx">${last ? T.last : T.next}</button></div>${q.ok ? `<details style="margin-top:12px"><summary>${T.steps}</summary><div class="sol">${q.sol()}</div></details>` : `<div class="sol" style="margin-top:12px"><b>${T.sol}</b>${q.sol()}</div>`}`;
+      if (last) $('#qkstop').hidden = true; const b = $('#qknx'); b.onclick = last ? end : next; b.focus({ preventScroll: true }); const r = b.getBoundingClientRect(); if (r.bottom > root.innerHeight - 12) root.scrollBy({ top: r.bottom - root.innerHeight + 24, behavior: root.matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
+    }
+    function end() {
+      q = null; if (!done.length) return o.home(); const a = done.filter(x => x.ok).length, full = o.end(), fresh = full.filter(t => !o.full.includes(t));
+      o.draw(`<div class="qk"><div class="card qkend qkin"><div class="eyebrow">${T.title}</div><h2>${T.score(a, done.length)}</h2>${a ? '' : `<div class="mut">${T.zero}</div>`}<div class="qklist">${done.map(x => `<div><span class="${x.ok ? 'ok' : 'bad'}" aria-label="${x.ok ? T.right : '✗'}">${x.ok ? '✓' : '✗'}</span>${esc(x.name)}</div>`).join('')}</div>${bar(o.topics, full, fresh)}
+        <div class="row noprint"><button type="button" id="qkmore">${T.more}</button><button type="button" class="ghost" id="qkround">${T.round}</button><button type="button" class="ghost" id="qkhome">${T.home}</button></div></div>
+        <details class="card qkagain"><summary>${T.again}</summary>${done.map(seen).join('')}</details></div>`);
+      root.scrollTo(0, 0); $('#qkmore').onclick = o.more; $('#qkround').onclick = o.round; $('#qkhome').onclick = o.home; $('#qkmore').focus({ preventScroll: true }); if (o.cheer) o.cheer($('.qkend'));
+    }
+    next();
+  }
+  root.FusionQuick = { T, bar, card, known, run };
+})(window);
+
 </script>
 <script>
 'use strict';
@@ -1072,7 +1275,7 @@ let ram = null; const full = () => { if (document.querySelector('.fullnote')) re
 const store = { get() { if (ram) return JSON.parse(ram); try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) { return {}; } }, set(v) { const t = JSON.stringify(v); try { localStorage.setItem(KEY, t); ram = null; return true; } catch (e) { ram = t; return false; } } };
 const save = fn => { const h = store.get(); fn(h); h.saved = FusionHub.now(); if (!store.set(h)) shorter(h); FusionHub.later(); }, shorter = h => { const all = ram; if (!store.set({ ...h, sessions: (h.sessions || []).map(slim) })) full(); ram = all; return true; }; // the device keeps the short copy, this page and the account the whole one
 /* what fits on a device: the last 4 live rounds in full, older ones short (her account keeps all in full) */
-const fit = h => { const old = new Set((h.sessions || []).filter(x => x.study && x.kind === 'live').slice(0, -4)); return old.size ? { ...h, sessions: h.sessions.map(x => (old.has(x) ? slim(x) : x)) } : h; };
+const fit = h => { const live = (h.sessions || []).filter(x => x.study && x.kind === 'live'), old = new Set([...live.filter(x => !x.quiz).slice(0, -4), ...live.filter(x => x.quiz).slice(0, -6)]); return old.size ? { ...h, sessions: h.sessions.map(x => (old.has(x) ? slim(x) : x)) } : h; };
 let onRemote = null; // what an open screen does when her account brings something new
 const chip = document.createElement('div'); chip.className = 'hubchip'; chip.hidden = true; document.body.append(chip);
 FusionHub.on(st => { chip.hidden = !FusionHub.key(); chip.className = 'hubchip' + (/offline|badkey/.test(st) ? ' off' : ''); chip.textContent = ({ connecting: 'Verbinden…', saving: 'Bewaren…', saved: '✓ Bewaard in je Fusion-account', offline: 'Offline: voorlopig bewaard op dit apparaat', badkey: 'Deze link werkt niet meer', ask: 'Eerst een vraag: zie bovenaan de pagina' })[st] || ''; });
@@ -1146,7 +1349,7 @@ function review(it, n) { return `<div class="card"><div class="eyebrow">Vraag ${
 const toolBtn = '', wireTool = () => {};
 let scene = null; FusionHub.scene(() => (scene ? scene() : { page: atHome ? 'start' : 'other' })); // where the page is when something breaks, for the night check
 const textOf = h => String(h || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 900);
-const show = (html, wide) => { scene = null; clearInterval(tick); onKey = onRemote = null; document.onvisibilitychange = null; atHome = false; app.className = wide ? 'wide' : ''; app.innerHTML = html; window.scrollTo(0, 0); wireTool(); };
+const show = (html, wide) => { FusionPair.off(); scene = null; clearInterval(tick); onKey = onRemote = null; document.onvisibilitychange = null; atHome = false; app.className = wide ? 'wide' : ''; app.innerHTML = html; window.scrollTo(0, 0); wireTool(); };
 
 /* ---------- start page ---------- */
 let atHome = false;
@@ -1155,32 +1358,33 @@ const openMode = k => { const h = store.get(), d = (h.mocks || {})[k]; return !!
 const papers = () => { const h = store.get(), o = { A: FUSION_MOCKS.A, B: FUSION_MOCKS.B }; (h.fresh || []).forEach((p, i) => { o[String(i + 1)] = p; }); return o; }, nameOf = k => (/[AB]/.test(k) ? 'Proeftentamen ' + k : 'Nieuw proeftentamen ' + k);
 function home(quiet) {
   if (store.get().openLive) save(h => { addSession(h, h.openLive); delete h.openLive; });
-  const h = store.get(), l = link(), done = h.mocks || {}, any = (h.sessions || []).length, ab = ability(true), o = E.examOutlook(P, CAL, ab), consent = h.consent ?? null, left = l.d ? Math.ceil((new Date(l.d + 'T09:00') - Date.now()) / 864e5) : null;
+  const h = store.get(), l = link(), done = h.mocks || {}, all = (h.sessions || []).length, any = (h.sessions || []).filter(r => !r.quiz).length, ab = ability(true), o = E.examOutlook(P, CAL, ab), consent = h.consent ?? null, left = l.d ? Math.ceil((new Date(l.d + 'T09:00') - Date.now()) / 864e5) : null;
   const cardOpen = (k, step, text) => { const d = done[k], q = (h.openQ || {})[k], na = q ? q.text.filter((t, i) => t.trim() || q.ph[i]).length : 0, mc = (((h.open || {})[k] || {}).pick || []).filter(x => x != null).length;
-    return `<div class="card"><h2>${nameOf(k)}${d ? '<span class="done">✓ gemaakt</span>' : ''}</h2><div>${text} Open vragen: typ je antwoord, of schrijf het op papier en voeg een foto toe. Elk antwoord wordt meteen nagekeken.</div>${d ? `<div class="mut" style="margin-top:6px"><b>${d.ok} van ${d.n}</b> goed op ${day(d.date)}. <a href="#" data-res="${k}">Bekijk het nog eens</a></div>` : ''}
-      <div class="row">${q && q.finished ? `<button data-wait="${k}">Wordt nagekeken: bekijk de uitslag</button>` : q ? `<button data-open="${k}">Ga verder (${na} van 20 beantwoord)</button>` : `<button ${d ? 'class="ghost"' : ''} data-open="${k}">${d ? 'Maak het opnieuw' : 'Start'}</button>`}${mc ? `<button class="ghost" data-mock="${k}">Ga verder met de meerkeuzeversie (${mc} van 20 beantwoord)</button>` : ''}</div></div>`; };
+    return `<div class="pex"><div><b>${nameOf(k)}</b>${d ? '<span class="done">✓ gemaakt</span>' : ''}<div class="mut small">${text} Open vragen: typ je antwoord, of schrijf het op papier en voeg een foto toe. Elk antwoord wordt meteen nagekeken.</div>${d ? `<div class="mut small"><b>${d.ok} van ${d.n}</b> goed op ${day(d.date)}. <a href="#" data-res="${k}">Bekijk het nog eens</a></div>` : ''}</div>
+      <div class="row">${q && q.finished ? `<button data-wait="${k}">Wordt nagekeken: bekijk de uitslag</button>` : q ? `<button data-open="${k}">Ga verder (${na} van 20 beantwoord)</button>` : `<button class="ghost" data-open="${k}">${d ? 'Maak het opnieuw' : 'Start'}</button>`}${mc ? `<button class="ghost" data-mock="${k}">Ga verder met de meerkeuzeversie (${mc} van 20 beantwoord)</button>` : ''}</div></div>`; };
   const card = (k, step, text) => { if (openMode(k)) return cardOpen(k, step, text); const d = done[k], op = (h.open || {})[k], na = op ? op.pick.filter(x => x != null).length : 0;
-    return `<div class="card"><h2>${nameOf(k)}${d ? '<span class="done">✓ gemaakt</span>' : ''}</h2><div>${text}</div>${d ? `<div class="mut" style="margin-top:6px"><b>${d.ok} van ${d.n}</b> goed op ${day(d.date)}. <a href="#" data-res="${k}">Bekijk het nog eens</a></div>` : ''}
-      <div class="row">${op ? `<button data-mock="${k}">Ga verder (${na} van 20 beantwoord)</button>` : `<button ${d ? 'class="ghost"' : ''} data-mock="${k}">${d ? 'Maak het opnieuw' : 'Start'}</button>`}</div></div>`; };
+    return `<div class="pex"><div><b>${nameOf(k)}</b>${d ? '<span class="done">✓ gemaakt</span>' : ''}<div class="mut small">${text}</div>${d ? `<div class="mut small"><b>${d.ok} van ${d.n}</b> goed op ${day(d.date)}. <a href="#" data-res="${k}">Bekijk het nog eens</a></div>` : ''}</div>
+      <div class="row">${op ? `<button data-mock="${k}">Ga verder (${na} van 20 beantwoord)</button>` : `<button class="ghost" data-mock="${k}">${d ? 'Maak het opnieuw' : 'Start'}</button>`}</div></div>`; };
   const wait = Object.entries(h.sent || {}).filter(([, v]) => v === 1).map(([n]) => n), back = h.feedback || {};
   show(`<a class="allsub noprint" href="../index.html">‹ Alle vakken</a><h1>Fusion <span class="mut">· Criminologie</span></h1>
-  <div class="lead">Twee proeftentamens laten zien waar je staat. Daarna past Fusion live zich aan jou aan, vraag voor vraag.</div>
+  <div class="lead">Begin klein: drie vragen, één tik per vraag.</div>
+  <div id="cambox"></div>
+  ${FusionQuick.card(quickTopics, filled(h.sessions))}
   ${!l.k && l.r && !h.invited && !FusionHub.key() ? `<div class="note"><b>Once, before you start:</b> <a href="https://github.com/${OWNER}/${l.r}/invitations" target="_blank" rel="noopener">accept the invitation to your private inbox</a> (log in with your GitHub account, press <b>Accept invitation</b>). There you upload your mocks, and your feedback comes back by email. <div class="row" style="margin-top:8px"><button class="ghost" id="inv">Done</button></div></div>` : ''}
-  ${any || l.p ? `<div class="card"><h2>${any ? 'Waar je nu staat' : 'Waar je begint'}</h2>${band(o)}${any ? `<details ${any < 4 ? 'open' : ''} style="margin-top:12px"><summary>Per onderwerp: waar je punten liggen</summary>${topicTable(ab)}</details>` : ''}</div>` : ''}
   ${wait.length || Object.keys(back).length ? `<div class="card" id="fb"><h2>Feedback</h2>${Object.entries(back).reverse().map(([n, t]) => `<details><summary>${esc(nameFile(n))}</summary><div class="md">${md(t)}</div>${(h.letters || {})[n] ? `<div class="row"><a class="btn" href="#l=${h.letters[n]}">Put this result in Fusion</a></div>` : ''}</details>`).join('')}${wait.map(n => `<div class="mut">${esc(nameFile(n))}: being graded, this takes a few minutes. <a href="#" class="ck">Check now</a></div>`).join('')}</div>` : ''}
-  ${card('A', 'Step 1', 'Begin hier. Maak het alleen en zonder boek: 20 vragen, ongeveer 90 minuten.')}
-  ${card('B', 'Step 2', 'Even moeilijk, met nieuwe situaties. Maak het op een andere dag, na een paar rondes Fusion live.')}
-  <div class="card"><h2>Fusion live</h2><div>Rondes van 12 vragen, gekozen waar jij de meeste punten kunt winnen, met uitleg na elk antwoord.</div>
-    <div class="row">${done.A || done.B ? `<button id="live">Start een ronde</button><select id="only" aria-label="Onderwerp"><option value="">Alle onderwerpen</option>${TOP.map(t => `<option value="${t}">${P.TOPICS[t]}</option>`).join('')}</select>` : '<button disabled>Opent na proeftentamen A</button>'}</div></div>
-  ${(h.fresh || []).map((p, i) => card(String(i + 1), 'Extra', 'Voor jou gemaakt, op basis van je eigen resultaten: 20 meerkeuzevragen.')).join('')}
+  <div class="card"><h2>Een langere ronde</h2><div>12 vragen, gekozen waar jij de meeste punten kunt winnen, met uitleg na elk antwoord.</div>
+    <div class="row"><button class="ghost" id="live">Start een ronde</button><select id="only" aria-label="Onderwerp"><option value="">Alle onderwerpen</option>${TOP.map(t => `<option value="${t}">${P.TOPICS[t]}</option>`).join('')}</select></div></div>
+  ${any || l.p ? `<div class="card"><h2>${any ? 'Waar je nu staat' : 'Waar je begint'}</h2>${band(o)}${any ? `<details ${any < 4 ? 'open' : ''} style="margin-top:12px"><summary>Per onderwerp: waar je punten liggen</summary>${topicTable(ab)}</details>` : ''}</div>` : ''}
+  <div class="card"><h2>Hele proeftentamens</h2><div>Voor als je er klaar voor bent: 20 vragen, ongeveer 90 minuten, alleen en zonder boek.</div>
+    ${card('A', '', 'Begin met deze.')}${card('B', '', 'Even moeilijk, met nieuwe situaties.')}${(h.fresh || []).map((p, i) => card(String(i + 1), '', 'Voor jou gemaakt, op basis van je eigen resultaten: 20 meerkeuzevragen.')).join('')}</div>
   ${done.A && done.B ? `<div class="card"><h2>Nog een proeftentamen?</h2><div>Fusion maakt er een voor jou: 20 meerkeuzevragen, met meer van wat jij nog lastig vindt.</div><div class="row"><button class="ghost" id="fresh">Maak een nieuw proeftentamen</button></div></div>` : ''}
   ${false ? `<div class="card"><h2>Your progress</h2><div>${l.k ? 'Saved in your private inbox too: the same link works on any device.' : 'Your answers are only on this device. Send your progress now and then, so that your tutor can see it.'}</div><div class="row"><button class="ghost" id="prog">Send my progress</button></div></div>` : ''}
-  ${consent === null ? `<div class="card consent"><b>Een korte vraag</b><div style="margin:4px 0 8px">Mogen je antwoorden gebruikt worden om Fusion beter te maken voor andere studenten? Zonder je naam en zonder iets dat naar jou verwijst. Zeg je nee, dan verandert er niets voor jou.</div>
+  ${consent === null && all ? `<div class="card consent"><b>Een korte vraag</b><div style="margin:4px 0 8px">Mogen je antwoorden gebruikt worden om Fusion beter te maken voor andere studenten? Zonder je naam en zonder iets dat naar jou verwijst. Zeg je nee, dan verandert er niets voor jou.</div>
     <label><input type="radio" name="c" value="yes"> Ja, dat is goed</label> &nbsp; <label><input type="radio" name="c" value="no"> Nee</label></div>` : ''}
   <div class="row sub" style="margin-top:22px">${toolBtn}</div>
-  <details class="foot"><summary>Hoe werkt Fusion?</summary><p style="margin-top:8px">Met elk antwoord leert Fusion per onderwerp wat je al kunt. De balk laat zien hoeveel van de 20 vragen je nu waarschijnlijk goed hebt. Het gekleurde stuk wordt smaller als Fusion je beter kent. Klik gerust op "gegokt": een gelukje telt dan niet als kennis.</p><p>De vragen zijn nieuw gemaakt bij de stof van je cursus. Het zijn geen echte tentamenvragen. Er is geen oud tentamen bekend, dus de vorm van de proeftentamens is een inschatting.</p>${FusionHub.key() ? '<p>Gaat er hier iets stuk, dan krijgt je docent een melding met wat je had getypt.</p>' : ''}
+  <details class="foot"><summary>Hoe werkt Fusion?</summary><p style="margin-top:8px">De drie snelle vragen kosten één tik per vraag. De balk heeft een stukje voor elk onderwerp: het vult zich als je laatste antwoord over dat onderwerp goed was, en wordt weer leeg als het fout was. Meer is het niet.</p><p>Met elk antwoord leert Fusion per onderwerp wat je al kunt. De balk laat zien hoeveel van de 20 vragen je nu waarschijnlijk goed hebt. Het gekleurde stuk wordt smaller als Fusion je beter kent. Klik gerust op "gegokt": een gelukje telt dan niet als kennis.</p><p>De vragen zijn nieuw gemaakt bij de stof van je cursus. Het zijn geen echte tentamenvragen. Er is geen oud tentamen bekend, dus de vorm van de proeftentamens is een inschatting.</p>${FusionHub.key() ? '<p>Gaat er hier iets stuk, dan krijgt je docent een melding met wat je had getypt.</p>' : ''}
     <p><button class="ghost" id="exp">Bewaar alles in een bestand</button> <label class="btn ghost">Open een bewaard bestand<input type="file" id="imp" accept=".txt,.json" style="display:none"></label> <button class="ghost" id="reset">Wis alles op dit apparaat</button></p></details>`);
-  atHome = true; FusionLook.home(any, $('#app h1'));
+  atHome = true; FusionLook.home(all, $('#app h1')); $('#quick').onclick = quick; FusionPair.home($('#cambox'));
   $$('[data-open]').forEach(b => b.onclick = async () => { const k = b.dataset.open, was = !!done[k]; if (!(store.get().openQ || {})[k]) { b.disabled = true; b.textContent = 'Een moment…'; await FusionHub.settled(); const x = store.get(); if (!openMode(k) || (!was && (x.mocks || {})[k])) return home(true); } mockOpen(k); }); /* her account first: maybe she began at another device */ $$('[data-wait]').forEach(b => b.onclick = () => openWait(b.dataset.wait));
   $$('[data-mock]').forEach(b => b.onclick = () => mock(b.dataset.mock)); $$('[data-paper]').forEach(b => b.onclick = () => paperForm(b.dataset.paper)); $$('[data-print]').forEach(b => b.onclick = () => { printPapers([b.dataset.print]); setTimeout(() => { print(); home(); }, 300); });
   $$('[data-res]').forEach(b => b.onclick = e => { e.preventDefault(); const s = (store.get().sessions || []).filter(x => x.kind === b.dataset.res && x.study).pop(); if (s) (s.open ? openResults(s) : results(s)); else alert('De details hiervan staan niet meer op dit apparaat.'); });
@@ -1195,7 +1399,7 @@ function home(quiet) {
   $$('.ck').forEach(a => a.onclick = e => { e.preventDefault(); checkFeedback(true); });
   if (!quiet) { syncDown(); checkFeedback(); }
 }
-const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-'), nameFile = n => { const m = n.match(/_(mock(\w+?)|live|progress)_(\d{4}-\d\d-\d\d)/); return m ? `${m[2] ? nameOf(m[2]) : 'Fusion live'}, ${day(m[3])}` : n; };
+const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-'), nameFile = n => { const m = n.match(/_(mock(\w+?)|live|progress)_(\d{4}-\d\d-\d\d)/); return m ? `${m[2] ? nameOf(m[2]) : 'Longer round'}, ${day(m[3])}` : n; };
 async function checkFeedback(say) { const h = store.get(); if (!link().k) return; for (const [n, v] of Object.entries(h.sent || {})) if (v === 1) { try { const r = await api(`graded/${n}.md`, { raw: true }); if (r.ok) { const t = await r.text(); let m = null; if ((h.scans || {})[n]) { const q = await api(`graded/${n}.letters.txt`, { raw: true }); if (q.ok) m = (await q.text()).trim().replace(' ', '.'); } save(x => { if (m) (x.letters = x.letters || {})[n] = m; x.sent[n] = 2; (x.feedback = x.feedback || {})[n] = t.split(/^#+ *For the tutor/mi)[0]; }); if (atHome) home(true); return; } } catch (e) {} } if (say) alert('Nog niet klaar. Probeer het over een paar minuten opnieuw.'); }
 const md = t => esc(t).replace(/^### (.*)$/gm, '<h3>$1</h3>').replace(/^##? (.*)$/gm, '<h2>$1</h2>').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/^[-*] (.*)$/gm, '<li>$1</li>').replace(/(<li>.*<\/li>\n?)+/g, m => `<ul>${m}</ul>`).split(/\n{2,}/).map(p => (/^\s*<(h|ul)/.test(p) ? p : `<p>${p.replace(/\n/g, '<br>')}</p>`)).join('');
 
@@ -1281,9 +1485,10 @@ function mockOpen(k, at) {
       <div class="card"><div class="eyebrow">Vraag ${s.at + 1} van 20</div><div class="qtext">${Q[s.at].stem}</div>
       <div style="margin:14px 0 8px;font-weight:500">Schrijf je antwoord en leg kort uit waarom</div>
       <textarea class="ansbox" id="ans" maxlength="5000" placeholder="Een paar gewone zinnen is genoeg">${esc(s.text[s.at] || '')}</textarea>
-      <div class="row" style="margin-top:10px"><label class="phbtn">${CAM}Voeg foto toe<input type="file" id="phin" accept="image/*" multiple style="display:none"></label><span class="mut">Op papier? Een foto is genoeg.</span></div><div class="thumbs" id="thumbs"></div>
+      <div class="row" style="margin-top:10px"><label class="phbtn">${CAM}Voeg foto toe<input type="file" id="phin" accept="image/*" multiple style="display:none"></label>${FusionPair.button()}<span class="mut">Op papier? Een foto is genoeg.</span></div><div class="thumbs" id="thumbs"></div>
       <div class="row">${s.at ? '<button class="ghost" id="pv">Terug</button>' : ''}${s.at < N30 - 1 ? '<button id="nx">Volgende</button>' : '<button id="fin">Inleveren</button>'}<button class="ghost" id="fl">${s.flag[s.at] ? 'Niet meer terugkomen' : 'Hier kom ik op terug'}</button></div>
       <div class="row sub">${toolBtn}${s.at < N30 - 1 ? '<button class="ghost" id="fin">Inleveren</button>' : ''}<button class="ghost" id="out">Stop voor nu</button></div></div></div>`, !!it.ctxHtml);
+    FusionPair.screen({ sid: s.sid, q: s.at + 1, label: P.TOPICS[it.topic], take: (p, sid, q) => { if (sid === s.sid && q >= 1 && q <= N30) photos(q - 1, a => (a.length < 3 ? a.concat([p]) : a)); } }); // a picture from the phone
     paintBar(); thumbs(); scene = () => ({ go: k, sid: s.sid, q: s.at + 1, question: textOf(Q[s.at].stem), typed: [s.text[s.at] || ''], photos: s.ph[s.at] });
     document.onvisibilitychange = () => { if (document.hidden) { s.secs[s.at] += Math.min(600, (Date.now() - t0) / 1000); keep(); } t0 = Date.now(); };
     let n = 0; tick = setInterval(async () => { const c = $('#clock'); if (c) c.textContent = hms(total()); if (n++ % 4 === 0 && !document.hidden) { const out = await FusionHub.waiting(s.sid).catch(() => []), r = await FusionHub.marks(s.sid); if (r && $('#ans')) { M = r.marks; paintBar(); for (let i = 0; i < N30; i++) if (i !== s.at && !pend[i] && toSend(s, i) && rested(s, i)) submit(i); /* text and photo came together from two devices */ healOpen(k, s, M, out).catch(console.error); if (s.ph[s.at] && $('#thumbs') && !$('#thumbs img') && !pend[s.at]) thumbs(); } } }, 1000);
@@ -1352,8 +1557,8 @@ function openResults(r) {
   show(`<div class="card"><h2>${nameOf(r.kind)}: ${r.ok} van ${r.n} goed${r.ok >= P.PASS ? ' · <span class="ok">voldoende</span>' : ' · voor een voldoende heb je er 11 nodig'}</h2>${band(r.outlook, 'Verwacht op het tentamen, nu')}
     <div class="nums" style="margin-top:12px">${items.map((_, i) => `<button class="${mk[i] ? (col[mk[i].c] || ['mw'])[0] : 'mr'}" data-go="${i}">${i + 1}</button>`).join('')}</div>${legend.replace(/<span[\s\S]*?<\/span>/, '').replace('deels goed', 'deels goed (telt mee)')}</div>
   ${Object.keys(r.slips || {}).length ? `<div class="card"><h2>Fouten om als eerste weg te werken</h2>${slipCards(r.slips) || '<div class="mut">Niets dat vaker terugkwam.</div>'}</div>` : ''}
-  <div class="card"><h2>Per onderwerp</h2>${topicTable(ab, r.topics)}<h3>Lees dit eerst terug</h3><ol style="margin:4px 0 0;padding-left:22px">${studyNext(ab) || '<li>Niets dringends. Ga verder met Fusion live.</li>'}</ol></div>
-  <div class="row noprint"><button id="more">Start Fusion live</button><button class="ghost" id="hm">Naar de startpagina</button><button class="ghost" id="pr">Printen</button></div>
+  <div class="card"><h2>Per onderwerp</h2>${topicTable(ab, r.topics)}<h3>Lees dit eerst terug</h3><ol style="margin:4px 0 0;padding-left:22px">${studyNext(ab) || '<li>Niets dringends. Ga verder met een langere ronde.</li>'}</ol></div>
+  <div class="row noprint"><button id="more">Start een langere ronde</button><button class="ghost" id="hm">Naar de startpagina</button><button class="ghost" id="pr">Printen</button></div>
   <h2 style="margin:24px 0 0">Jouw antwoorden</h2><div class="row noprint" style="margin-top:6px"><button class="ghost" id="tg">${wrong ? 'Toon alle vragen' : 'Toon de vragen'}</button></div><div id="rv">${wrong ? list(true) : ''}</div>`);
   const photos = async () => { for (const d of $$('[data-ph]')) { const a = await openPhotos({ sid: r.sid, ph: r.photos || [], phs: r.phs || [], from: r.from }, +d.dataset.ph - 1); if (a) d.innerHTML = a.map(p => `<img src="${p}" alt="Jouw foto">`).join(''); } };
   let all = !wrong ? null : false; $('#tg').onclick = () => { all = all === null ? true : !all; $('#rv').innerHTML = list(!all); $('#tg').textContent = all ? 'Toon alleen wat niet goed was' : 'Toon alle vragen'; photos(); }; photos();
@@ -1391,7 +1596,7 @@ function record(S, kind, x = {}) {
   return { app: 'fusion-crim', version: E.VERSION, anon: anon(), consent: store.get().consent ?? null, kind, ...x, finished: new Date().toISOString(), ok, n: S.items.length, secs: S.items.reduce((a, i) => a + (i.secs || 0), 0), outlook: { N: o.N, mid: +o.mid.toFixed(1), lo: o.lo, hi: o.hi, pass: +o.pass.toFixed(2) }, topics: Object.fromEntries(TOP.map(t => [t, { ok: sum.topics[t].ok, n: sum.topics[t].n, p: +sum.topics[t].p.toFixed(3) }])), slips: sum.slips, allSlips: S.hist.slips, picture: S.ab.snap(), study: p.ctx, items: p.items };
 }
 const slim = r => (r.study ? { ...r, study: undefined, picture: undefined, allSlips: undefined, items: r.items.map(i => ({ fam: i.fam, topic: i.topic, b: i.b, key: i.key, pick: i.pick, ok: i.ok, sure: i.sure, slip: i.slip, secs: i.secs })) } : r);
-const addSession = (h, r) => { h.sessions = FusionMerge.put(h.sessions || [], r); const full = h.sessions.filter(x => x.study && x.kind === 'live'); if (full.length > 4) h.sessions = h.sessions.map(x => (x === full[0] ? slim(x) : x)); };
+const addSession = (h, r) => { h.sessions = FusionMerge.put(h.sessions || [], r); const full = h.sessions.filter(x => x.study && x.kind === 'live' && !x.quiz === !r.quiz); if (full.length > (r.quiz ? 6 : 4)) h.sessions = h.sessions.map(x => (x === full[0] ? slim(x) : x)); };
 
 /* ---------- results ---------- */
 function results(r, fresh) {
@@ -1402,12 +1607,25 @@ function results(r, fresh) {
     ${perQ ? `<div class="mut" style="margin-top:8px">${ms(perQ)} per vraag</div>` : ''}</div>
   ${r.paper === 'scan' ? '<div class="card noprint"><h2>Graded from your scan</h2><div>You sent this exam as a scan. It is graded already, and the feedback comes by email.</div></div>' : ''}${live || r.paper === 'scan' ? '' : true ? '' : `<div class="card noprint"><h2>Send it in</h2><div>Your answers are checked already, see below. Send the exam to get feedback on your mistakes and a plan for the next days.${r.paper ? '' : ' You can add photos of your scrap paper, then you get feedback on your calculations too.'}</div>${fileRow}<div class="row"><button id="snd">Send ${nameOf(r.kind).toLowerCase().replace(/ ([ab])$/, (_, c) => ' ' + c.toUpperCase())}</button></div></div>`}
   ${Object.keys(r.slips || {}).length ? `<div class="card"><h2>Fouten om als eerste weg te werken</h2>${slipCards(r.slips) || '<div class="mut">Niets dat vaker terugkwam.</div>'}</div>` : ''}
-  <div class="card"><h2>Per onderwerp</h2>${topicTable(ab, r.topics)}<h3>Lees dit eerst terug</h3><ol style="margin:4px 0 0;padding-left:22px">${studyNext(ab) || '<li>Niets dringends. Ga verder met Fusion live.</li>'}</ol></div>
-  <div class="row noprint">${live ? '<button id="more">Nog een ronde</button>' : '<button id="more">Start Fusion live</button>'}<button class="ghost" id="hm">Naar de startpagina</button>${''}<button class="ghost" id="pr">Printen</button></div>
+  <div class="card"><h2>Per onderwerp</h2>${topicTable(ab, r.topics)}<h3>Lees dit eerst terug</h3><ol style="margin:4px 0 0;padding-left:22px">${studyNext(ab) || '<li>Niets dringends. Ga verder met een langere ronde.</li>'}</ol></div>
+  <div class="row noprint">${live ? '<button id="more">Nog een ronde</button>' : '<button id="more">Start een langere ronde</button>'}<button class="ghost" id="hm">Naar de startpagina</button>${''}<button class="ghost" id="pr">Printen</button></div>
   <h2 style="margin:24px 0 0">Jouw antwoorden</h2><div class="row noprint" style="margin-top:6px"><button class="ghost" id="tg">${wrong ? 'Toon alle vragen' : 'Toon de vragen'}</button></div><div id="rv">${wrong ? list(true) : ''}</div>`);
   let all = !wrong ? null : false; $('#tg').onclick = () => { all = all === null ? true : !all; $('#rv').innerHTML = list(!all); $('#tg').textContent = all ? 'Toon alleen de foute' : 'Toon alle vragen'; };
   if (fresh) cheer(); $('#hm').onclick = () => home(); $('#more').onclick = () => window.live(''); $('#pr').onclick = () => print(); if (!live && r.paper !== 'scan') wireFiles();
   if ($('#snd')) $('#snd').onclick = () => { const full = { ...r, files: live ? [] : FILES }; send($('#snd'), full, `fusion_${r.anon}_${live ? 'live' : 'mock' + r.kind}_${r.finished.slice(0, 16).replace(/[:T]/g, '-')}`, !live); };
+}
+
+/* ---------- three quick questions: the engine picks them, quick.js draws them; kept like a live round, with quiz: 1 ---------- */
+const quickTopics = TOP.filter(t => P.BANK.some(f => f.topic === t)).map(id => ({ id, name: P.TOPICS[id] }));
+const filled = list => { const at = {}; (list || []).slice().sort((a, b) => String(a.finished).localeCompare(String(b.finished))).forEach(r => (r.items || []).forEach(it => { if (it.topic) at[it.topic] = !!it.ok; })); return Object.keys(at).filter(t => at[t]); }; // a topic is filled when the last answer on it was right
+function quick() {
+  if (store.get().openLive) save(h => { addSession(h, h.openLive); delete h.openLive; });
+  const h = store.get(), full = filled(h.sessions), S = new E.Session({ pack: P, mode: 'live', n: 3, seed: (Date.now() ^ (Math.random() * 1e9)) >>> 0, calib: CAL, ab: ability(true), hist: h.hist, quiz: { full, last: (h.sessions || []).filter(r => r.quiz).slice(-4).flatMap(r => (r.items || []).map(i => i.fam)) } }), started = new Date().toISOString(); let it = null;
+  FusionQuick.run({ n: 3, topics: quickTopics, full, draw: html => { show(html); scene = () => ({ go: 'live', q: S.items.length + 1, fam: it && it.fam, question: it ? textOf(it.stem) : '' }); },
+    next: () => { it = S.next(); if (!it) return null; const x = it; return { it: x, topic: x.topic, name: P.TOPICS[x.topic], study: x.ctxHtml || '', html: x.stem, ask: '', opts: x.opts.map(o => ({ html: o.t, why: o.why })), key: x.key, sol: () => neat(x.sol) }; },
+    answer: (q, j, secs) => { S.answer(q.it, j, null, secs); keepPicture(S); save(y => { y.openLive = record(S, 'live', { started, quiz: 1 }); }); },
+    end: () => { save(y => { if (y.openLive) addSession(y, y.openLive); delete y.openLive; }); syncUp(); return filled(store.get().sessions); },
+    more: quick, round: () => live(''), home: () => home(), cheer: box => FusionLook.end((store.get().sessions || []).length, box) });
 }
 
 /* ---------- Fusion live ---------- */
