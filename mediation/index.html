@@ -259,6 +259,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = X; else r.
     }
     const pic = later(n, o, h => (h.ab || {}).at || h.profAt || 0), p2 = pic === n ? o : n; // the picture: ab + hist (causal), profile + calibLearned (algebra)
     for (const f of ['ab', 'hist', 'profile', 'calibLearned', 'profAt']) { const v = pic[f] !== undefined ? pic[f] : p2[f]; if (v !== undefined) out[f] = v; }
+    if (pic.reread) out.reread = pic.reread; else delete out.reread; // read again once (index.html): that goes with the picture
     for (const f of ['feedback', 'letters', 'scans']) if (a[f] || b[f]) out[f] = { ...(o[f] || {}), ...(n[f] || {}) };
     if (a.sent || b.sent) { out.sent = { ...(o.sent || {}) }; for (const [k, v] of Object.entries(n.sent || {})) out.sent[k] = Math.max(v, out.sent[k] || 0); }
     if (a.fresh || b.fresh) out.fresh = (n.fresh || []).length >= (o.fresh || []).length ? n.fresh || [] : o.fresh;
@@ -944,6 +945,78 @@ ${r} :is(.card,nav a){box-shadow:0 1px 2px ${c.sh}.05),0 14px 34px -20px ${c.sh}
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.FusionSolution = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 
+/* Why was a question left open? "I do not know this" and "not now" (no time, no energy) look the same on the page and mean
+   something else: the first says a lot about the topic, the second nothing. There is no rule like "within 20 seconds". For every
+   question that was left open this works out how likely each reason is, from all of these together:
+   1. the round around it: in each question the student is either at work or somewhere else with their head, and that state lasts.
+      Ten answered, two open on one topic, ten answered: at work before and after, so those two were not known. A row of open
+      questions over many topics, at the end or just before stopping: not now;
+   2. the topic: how well it goes, from all earlier mocks and rounds and from the rest of this round;
+   3. the type: solved before? Then "does not know" is a poor explanation;
+   4. the student: somebody who always tried something and now leaves eight open is not at work; for somebody who always leaves
+      open what they do not know it is normal;
+   5. the time, as one soft hint among the others: how long it was open against how long it takes to read (less when the same type
+      came by a moment ago). Not in a mock: there people solve on paper first.
+   The answer is a chance, and it stays one: the topic moves by as much as the chance says (Session in fusion.js, engine.js).
+   A round is read again as a whole after every answer, so what comes later can still explain what was left open earlier. */
+(function (root) {
+  'use strict';
+  const O = {
+    start: 0.08,                        // not at work at the first question
+    moves: [[0.02, 0.05], [0.04, 0.15], [0.1, 0.3]], // stops being at work, per question, and comes back: somebody who stays away, in between, somebody who is away often and shortly
+    knows: 0.05,                        // at work, knows it, and leaves it open
+    idle: [0.85, 0.65],                 // not at work: left open when it is not known, and when it is (an easy one is still done now and then)
+    s: [2, 2], old: 8,                  // at work and does not know it: left open (first) or tried anyway (second), as if seen so often; earlier rounds weigh as at most so many
+    leave: [0.12, 0.5],                 // stops the round early: at work, not at work
+    same: 0.05,                         // the times of one round hint at the same thing (somebody who reads fast is fast every time), so many of them together count as few
+    away: 45,                           // minutes after which the state of the last round is forgotten
+    fam: 0.7 };                         // how much a type may differ from its topic
+  const bell = (x, m, s) => Math.exp(-0.5 * ((Math.log(Math.max(1, x)) - Math.log(m)) / s) ** 2) / s;
+  /* how likely it is to have a question open for so long: [at work and does not know it, not at work] */
+  function time(secs, chars, met) {
+    if (secs == null || !(secs >= 0) || !chars) return [1, 1];
+    const read = (4 + 0.6 * Math.min(chars, 600) / 15) * (met ? 0.5 : 1); secs = Math.min(secs, 5 * read); // longer than that says no more than that. At work: seen at a glance that this is not known, read first, or tried for a while and then given up
+    return [0.35 * bell(secs, 6, 0.7) + 0.3 * bell(secs, read, 0.8) + 0.35 * bell(secs, 5 * read, 0.9), 0.9 * bell(secs, 5, 0.8) + 0.1 * bell(secs, 60, 1.2)];
+  }
+  /* the same for a whole round. list: [secs, chars, met] per question, null where the time says nothing. Never a rule: a row of quick ones may not decide by itself */
+  function times(list) { const t = list.map(x => (x ? time(...x) : [1, 1])), n = t.filter(x => x[0] !== 1 || x[1] !== 1).length, k = 1 / (1 + O.same * Math.max(0, n - 1)); return t.map(x => [x[0] ** k, x[1] ** k]); }
+  /* rows: one per question, in order, [chance of what happened when at work, when not]. -> w: per question the chance of "at work"
+     (from the whole round), next: the chance of not being at work at the next question */
+  function chain(rows, o = {}) {
+    const n = rows.length, a = [], b = Array(n); let s = o.start ?? O.start, p = [1 - s, s];
+    const [off, on] = o.move || O.moves[1], step = q => [q[0] * (1 - off) + q[1] * on, q[0] * off + q[1] * (1 - on)]; let lik = 0; const one = q => { const t = q[0] + q[1] || 1e-300; return [q[0] / t, q[1] / t]; };
+    for (const r of rows) { const x = [p[0] * r[0], p[1] * r[1]]; lik += Math.log(x[0] + x[1] || 1e-300); a.push(one(x)); p = step(a[a.length - 1]); }
+    if (o.stopped && n) lik += Math.log(a[n - 1][0] * O.leave[0] + a[n - 1][1] * O.leave[1]);
+    let q = o.stopped ? O.leave.slice() : [1, 1];
+    for (let i = n - 1; i >= 0; i--) { b[i] = q; const y = [q[0] * rows[i][0], q[1] * rows[i][1]]; q = one([(1 - off) * y[0] + off * y[1], on * y[0] + (1 - on) * y[1]]); }
+    const w = a.map((x, i) => one([x[0] * b[i][0], x[1] * b[i][1]])[0]);
+    return { w, next: n ? (o.stopped ? 1 - w[n - 1] : p[1]) : s, lik };
+  }
+  /* nobody knows beforehand what is normal for this student, so several habits are tried and the round itself says which fit: how
+     often something not known is left open (first guess from earlier rounds), and how long "away" lasts. rowsOf(s): the rows for habit s */
+  const HABITS = [0.1, 0.3, 0.5, 0.7, 0.9];
+  function read(rowsOf, past, o = {}) {
+    const [a, b] = habit(past), all = []; for (const s of HABITS) { const rows = rowsOf(s); for (const move of O.moves) all.push([(a - 1) * Math.log(s) + (b - 1) * Math.log(1 - s), s, chain(rows, { ...o, move })]); }
+    const m = Math.max(...all.map(x => x[0] + x[2].lik)), g = all.map(x => Math.exp(x[0] + x[2].lik - m)), t = g.reduce((x, y) => x + y, 0), avg = f => all.reduce((x, y, i) => x + g[i] * f(y), 0) / t;
+    return { w: all[0][2].w.map((_, i) => avg(x => x[2].w[i])), next: avg(x => x[2].next), leaves: avg(x => x[1]) };
+  }
+  /* what earlier rounds say about this student: s: [left open because not known, tried anyway and wrong], fam: {type: [right, tried]},
+     end: how the last round ended. Small, so an unfinished round can keep it */
+  const empty = () => ({ s: [0, 0], fam: {}, end: null });
+  function learn(past, rows, next, at) { // rows: [{ fam, dk: chance of "does not know" (all open) or null, right, tried }]
+    const P = { s: past.s.slice(), fam: { ...past.fam }, end: { p: next, at: at || null } };
+    for (const r of rows) { if (r.dk != null) P.s[0] += r.dk; else if (r.right < r.tried) P.s[1]++; if (r.tried) { const f = P.fam[r.fam] || [0, 0]; P.fam[r.fam] = [f[0] + r.right, f[1] + r.tried]; } }
+    return P;
+  }
+  const habit = past => { const n = past.s[0] + past.s[1], k = n > O.old ? O.old / n : 1; return [O.s[0] + k * past.s[0], O.s[1] + k * past.s[1]]; }; // at work, does not know it: left open, tried anyway
+  function startAt(past, at) { const e = past.end, gap = e && e.at && at ? (Date.parse(at) - Date.parse(e.at)) / 6e4 : NaN; return gap >= 0 ? O.start + Math.max(0, e.p - O.start) * Math.exp(-gap / O.away) : O.start; }
+  /* how much easier or harder this type is for the student than its topic: h = [right, tried], p(e): the chance of right when it is e easier */
+  function shift(h, p) { if (!h || !h[1]) return 0; let a = 0, b = 0; for (let e = -2; e <= 2.001; e += 0.25) { const q = p(e), v = Math.exp(-0.5 * (e / O.fam) ** 2) * q ** h[0] * (1 - q) ** (h[1] - h[0]); a += v; b += v * e; } return a ? b / a : 0; }
+  const mood = next => Math.max(0, Math.min(1, (next - 0.25) / 0.5)); // 0: as always; 1: something easier now
+  const api = { O, time, times, chain, read, empty, learn, startAt, shift, mood };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.FusionSkips = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
 /* Fusion engine 1.0: course-neutral. A course pack gives topics, question families and an exam blueprint; this file gives
    the measurement, the choice of the next question, the papers and the memory between sessions.
 
@@ -960,6 +1033,7 @@ ${r} :is(.card,nav a){box-shadow:0 1px 2px ${c.sh}.05),0 14px 34px -20px ${c.sh}
    including guessing (design rule 2), missed question types that are due again, and her recurring slips. */
 (function (root) {
 'use strict';
+const SK = typeof module !== 'undefined' && module.exports ? require('./skips.js') : root.FusionSkips; // why a question was left open
 
 function rngFrom(seed) {
   let a = seed >>> 0;
@@ -1097,7 +1171,26 @@ class Session {
     this.fixed = o.items || null; this.n = this.fixed ? this.fixed.length : o.n || 12; this.items = []; this.given = 0;
     this.hist = o.hist || { fams: {}, slips: {} }; this.recent = []; this.due = []; this.open = null; this.only = o.only || null; // only: practise one topic
     this.quiz = o.quiz || null; // three quick questions: { full: [topics that are filled], last: [types of the last ones] }
+    // skips: read why a question was left open (skips.js). past: what earlier rounds say (pastOf), start: the chance of not being at work at the first question
+    this.skips = !!o.skips; this.past = o.past || SK.empty(); this.from = o.start ?? SK.O.start; this.away = this.from; this.mood = this.skips ? SK.mood(this.from) : 0; this.first = { m: o.ab.m.slice(), V: o.ab.V.map(r => r.slice()) };
   }
+  see(ab, it, w, s1) { // one question on an estimate; w: the chance that an open one was not known
+    const k = this.cal[it.fam], half = it.ok && it.sure === 'half' ? 0.7 : 1;
+    if (!it.left) { if (!(it.ok && it.sure === 'guess')) ab.answer(it.topic, k.mu, 0.25, it.ok, half, k.sd); return; }
+    const kn = th => (pRight(th, k.mu, 0.25, k.sd) - 0.25) / 0.75, f = th => s1 * (1 - kn(th)) + SK.O.knows * kn(th), e = th => SK.O.idle[0] * (1 - kn(th)) + SK.O.idle[1] * kn(th), a = ab.at(it.topic); let m = 0, q = 0, n = 0;
+    for (let z = -3; z <= 3.001; z += 0.25) { const p = Math.exp(-0.5 * z * z), th = a.mean + z * a.sd; m += p * f(th); q += p * e(th); n += p; } ab.observe(it.topic, th => Math.log(w * f(th) * n / m + (1 - w) * e(th) * n / q));
+  }
+  /* the whole round again after every answer (or when she stops): the estimates, the chance per open question that it was not known (dk), the mood for the next one */
+  reread(stopped) {
+    const I = this.items; if (!this.skips || !I.length || (this.from <= SK.O.start && !I.some(i => i.left))) return; let w = I.map(() => 0.8), s1 = 0.5, z = null; const live = this.mode === 'live', met = {};
+    const run = skip => { const ab = new Ability(this.ab.topics, this.first); I.forEach((it, i) => { if (i !== skip) this.see(ab, it, w[i], s1); if (live) ab.learned(it.topic); }); return ab; }, len = it => (it.stem + ' ' + (it.sameStudy ? '' : it.ctxHtml || '') + ' ' + it.opts.map(o => o.t).join(' ')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length;
+    const tm = SK.times(I.map(it => { const m = !!met[it.fam]; met[it.fam] = 1; return it.left && live ? [it.secs, len(it), m] : null; }));
+    for (let round = 0; round < 3; round++) { const all = run(-1), no = I.map((it, i) => { const k = this.cal[it.fam], a = (it.left ? run(i) : all).at(it.topic), kn = th => (pRight(th, k.mu, 0.25, k.sd) - 0.25) / 0.75, d = SK.shift(this.past.fam[it.fam], e => kn(a.mean + e)); let s = 0, n = 0; for (let x = -3; x <= 3.001; x += 0.5) { const p = Math.exp(-0.5 * x * x); s += p * (1 - kn(a.mean + d + x * a.sd)); n += p; } return s / n; });
+      z = SK.read(h => I.map((it, i) => { const skip = h * no[i] + SK.O.knows * (1 - no[i]), idle = SK.O.idle[0] * no[i] + SK.O.idle[1] * (1 - no[i]); return it.left ? [skip * tm[i][0], idle * tm[i][1]] : [1 - skip, 1 - idle]; }), this.past, { start: this.from, stopped: !!stopped && live }); w = z.w; s1 = z.leaves; }
+    this.ab = run(-1); I.forEach((it, i) => { if (it.left) it.dk = +w[i].toFixed(3); }); this.away = z.next; this.mood = SK.mood(z.next);
+  }
+  /* two in a row left open, and both probably "not now": time to offer something shorter */
+  get tired() { const L = this.items.slice(-2); return this.skips && this.mode === 'live' && L.length === 2 && L.every(it => it.left && it.dk < 0.5); }
   need(t) { const k = this.pack.EXAM[t]; return k * (1 - topicP(this.pack, this.cal, t, this.ab.at(t).mean)); } // exam questions she would lose in this topic
   next() {
     if (this.given >= this.n) return null;
@@ -1107,9 +1200,10 @@ class Session {
     const lastTopics = this.items.slice(-2).map(it => it.topic), topSlips = Object.entries(this.hist.slips || {}).filter(([, n]) => n >= 2).map(([s]) => s);
     const scored = fams.filter(f => !this.recent.includes(f.id)).map(f => {
       const a = this.ab.at(f.topic), k = this.cal[f.id], p = pRight(a.mean, k.mu, 0.25, k.sd), h = this.hist.fams[f.id] || { n: 0, streak: 0 };
-      let s = 0.8 * this.need(f.topic) / maxNeed + 0.3 * info(a.mean, k.mu, 0.25, k.sd) + 0.25 * Math.min(a.sd, 1) - 2.6 * Math.max(0, 0.63 - p) - 1.2 * Math.max(0, p - 0.7) + 0.12 * Math.min(f.w, 2);
+      const m = this.mood; let s = (1 - m) * (0.8 * this.need(f.topic) / maxNeed + 0.3 * info(a.mean, k.mu, 0.25, k.sd)) + 0.25 * Math.min(a.sd, 1) - 2.6 * Math.max(0, 0.63 + 0.2 * m - p) - 1.2 * Math.max(0, p - 0.7 - 0.2 * m) + 0.12 * Math.min(f.w, 2);
+      if (m && this.items.some(x => x.fam === f.id && x.left)) s -= 2 * m;     // the head is somewhere else: something easier, and not what was just left open
       s += h.n === 0 ? 0.18 : h.streak >= 2 ? -0.45 : 0;                     // new types first, mastered types rest
-      if (this.due.some(d => d.id === f.id && d.at <= this.given)) s += 0.9;  // missed a few questions ago: again, with new numbers
+      if (this.due.some(d => d.id === f.id && d.at <= this.given)) s += 0.9 * (1 - m);  // missed a few questions ago: again, with new numbers
       else if (h.missed && !this.due.some(d => d.id === f.id)) s += 0.3;      // missed in an earlier session
       if (topSlips.length && (f.slips || []).some(x => topSlips.includes(x))) s += 0.2;
       if (!this.only && lastTopics.length === 2 && lastTopics.every(t => t === f.topic)) s -= 1; // at most two in a row from one topic
@@ -1131,21 +1225,23 @@ class Session {
   /* a quick question: little to read, a topic that is not filled yet first, three different topics, about three out of four right */
   quick() {
     const met = this.items.map(i => i.topic), used = this.items.map(i => i.fam), { full = [], last = [] } = this.quiz, long = it => (it.stem + ' ' + (it.ctxHtml || '')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length;
-    const list = this.pack.BANK.map(f => { const a = this.ab.at(f.topic), k = this.cal[f.id], p = pRight(a.mean, k.mu, 0.25, k.sd); return { f, s: -1.1 * Math.abs(p - 0.76) + (full.includes(f.topic) ? 0 : 0.35) - (met.includes(f.topic) ? 3 : 0) - (last.includes(f.id) ? 0.9 : 0) - (used.includes(f.id) ? 5 : 0) + 0.45 * this.r() }; }).sort((x, y) => y.s - x.s); let best = null, size = Infinity;
+    const list = this.pack.BANK.map(f => { const a = this.ab.at(f.topic), k = this.cal[f.id], p = pRight(a.mean, k.mu, 0.25, k.sd); return { f, s: -1.1 * Math.abs(p - 0.76 - 0.12 * this.mood) + (full.includes(f.topic) ? 0 : 0.35) - (met.includes(f.topic) ? 3 : 0) - (last.includes(f.id) ? 0.9 : 0) - (used.includes(f.id) ? 5 : 0) + 0.45 * this.r() }; }).sort((x, y) => y.s - x.s); let best = null, size = Infinity;
     for (const { f, s } of list.slice(0, 30)) { let it; try { it = makeItem(this.pack, f, this.r); } catch (e) { continue; } const n = long(it), hit = met.includes(f.topic) ? 1e6 : 0; if (n + hit < size) { best = it; size = n + hit; } if (size <= 450) break; }
     if (best) { this.given++; best.thAt = this.ab.at(best.topic).mean; best.pAt = pRight(best.thAt, this.cal[best.fam].mu, 0.25); } return best;
   }
-  /* pick = 0..3 or null (blank); sure = 'sure' | 'half' | 'guess' | null */
+  /* pick = 0..3 or null (left open, unless it.left says otherwise: a wrong written answer without a known slip); sure = 'sure' | 'half' | 'guess' | null */
   answer(it, pick, sure, secs) {
-    const ok = pick === it.key, k = this.cal[it.fam]; it.pick = pick; it.sure = sure || null; it.secs = secs; it.ok = ok; it.b = k.mu;
+    const ok = pick === it.key, k = this.cal[it.fam]; it.pick = pick; it.sure = sure || null; it.secs = secs; it.ok = ok; it.b = k.mu; it.left = !ok && (it.left ?? pick == null);
     it.slip = ok || pick == null ? null : it.opts[pick].slip;
     if (!(ok && sure === 'guess')) this.ab.answer(it.topic, k.mu, 0.25, ok, ok && sure === 'half' ? 0.7 : 1, k.sd);
     const H = this.hist.fams[it.fam] = this.hist.fams[it.fam] || { n: 0, ok: 0, streak: 0, missed: false }; H.n++; const solid = ok && sure !== 'guess';
-    if (solid) { H.ok++; H.streak++; if (H.streak >= 2) H.missed = false; } else { H.streak = 0; H.missed = true; }
+    if (solid) { H.ok++; H.streak++; if (H.streak >= 2) H.missed = false; } else if (!(this.skips && it.left)) { H.streak = 0; H.missed = true; }
     if (it.slip) this.hist.slips[it.slip] = (this.hist.slips[it.slip] || 0) + 1;
     else if (solid) for (const s of (this.pack.BANK.find(f => f.id === it.fam).slips || [])) if (this.hist.slips[s]) this.hist.slips[s] = Math.max(0, this.hist.slips[s] - 0.34); // a right answer wears the slip off
-    if (this.mode === 'live') { if (!solid) this.due.push({ id: it.fam, at: this.given + 4 }); this.ab.learned(it.topic); }
-    this.items.push(it); return ok;
+    if (this.mode === 'live') { if (!solid && !(this.skips && it.left)) this.due.push({ id: it.fam, at: this.given + 4 }); this.ab.learned(it.topic); }
+    this.items.push(it); if (this.skips && it.left) it.waits = 1; this.reread();
+    for (const x of this.items) if (x.waits && x.dk >= 0.5) { delete x.waits; Object.assign(this.hist.fams[x.fam], { streak: 0, missed: true }); if (this.mode === 'live') this.due.push({ id: x.fam, at: this.given + 4 }); } // probably not known, that can also become clear later: from now on like a wrong answer
+    return ok;
   }
   /* the same type once more, right now (the student asked for it after a wrong answer): other numbers or another case; counts in the round */
   twin(it) {
@@ -1154,7 +1250,7 @@ class Session {
     this.open = f.ctx && !f.own ? { ctx: f.ctx, c: q._c, used: 1, fams: [f.id] } : null; this.given++;
     return Object.assign(q, { again: true, twin: true, thAt: this.ab.at(f.topic).mean, pAt: pRight(this.ab.at(f.topic).mean, this.cal[f.id].mu, 0.25) });
   }
-  stop() { this.n = this.given; }
+  stop() { const early = this.items.length < this.n; this.n = this.given; if (early) this.reread(true); }
   outlook() { return examOutlook(this.pack, this.cal, this.ab); }
   summary() {
     const topics = {}; for (const t of this.ab.topics) topics[t] = { ok: 0, n: 0, p: topicP(this.pack, this.cal, t, this.ab.at(t).mean), lost: this.need(t) };
@@ -1164,9 +1260,13 @@ class Session {
   }
 }
 
+/* what a student's earlier rounds say about the questions they leave open (skips.js) */
+function pastOf(sessions) {
+  return (sessions || []).slice().sort((a, b) => String(a.finished).localeCompare(String(b.finished))).reduce((P, r) => SK.learn(P, (r.items || []).map(it => { const left = it.left ?? (!r.open && !it.ok && it.pick == null); return { fam: it.fam, dk: left ? it.dk ?? 0.7 : null, right: it.ok ? 1 : 0, tried: left ? 0 : 1 }; }), r.away ?? SK.O.start, r.finished), SK.empty());
+}
 /* questions for a file: every shared study is stored once, the simulation behind it is left out */
 function packItems(items) {
-  const ctx = {}, ids = new Map(); const out = items.map(({ _c, ctxHtml, ctxId, ...it }) => { let id = null; if (ctxHtml) { if (!ids.has(ctxHtml)) { ids.set(ctxHtml, 's' + (ids.size + 1)); ctx[ids.get(ctxHtml)] = ctxHtml; } id = ids.get(ctxHtml); } return { ...it, study: id }; });
+  const ctx = {}, ids = new Map(); const out = items.map(({ _c, ctxHtml, ctxId, waits, ...it }) => { let id = null; if (ctxHtml) { if (!ids.has(ctxHtml)) { ids.set(ctxHtml, 's' + (ids.size + 1)); ctx[ids.get(ctxHtml)] = ctxHtml; } id = ids.get(ctxHtml); } return { ...it, study: id }; });
   return { ctx, items: out };
 }
 const unpackItems = p => p.items.map(it => ({ ...JSON.parse(JSON.stringify(it)), ctxHtml: it.study ? p.ctx[it.study] : '' }));
@@ -1188,7 +1288,7 @@ function priorFrom(pack, { exam, asked = [], sdTopic = 0.5, drift = 0.3 }) {
   return { ab, theta: mean, sd, expected: tot() };
 }
 
-const api = { rngFrom, IRT, pRight, info, Ability, defaultCalib, loadCalib, topicP, examOutlook, makeItem, makePaper, balanceKeys, Session, priorFrom, packItems, unpackItems, VERSION: '1.0.0' };
+const api = { rngFrom, IRT, pRight, info, Ability, defaultCalib, loadCalib, topicP, examOutlook, makeItem, makePaper, balanceKeys, Session, priorFrom, pastOf, packItems, unpackItems, VERSION: '1.0.0' };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.FusionEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 
@@ -1227,7 +1327,7 @@ body:has(.qk) #fusion-evidence{display:none}.qk .qtext{font-size:18px;line-heigh
   const bar = (topics, full, fresh = []) => { const on = topics.filter(t => full.includes(t.id)), a = on.length, n = topics.length, order = [...on.filter(t => !fresh.includes(t.id)), ...on.filter(t => fresh.includes(t.id)), ...topics.filter(t => !full.includes(t.id))], say = a === n ? T.all(n) : a ? T.some(a, n) : T.none(n);
     return `<div class="qkbar" role="img" aria-label="${esc(say)}">${order.map(t => `<i class="${full.includes(t.id) ? 'on' : ''}${fresh.includes(t.id) && full.includes(t.id) ? ' new' : ''}" title="${esc(t.name)}"></i>`).join('')}</div><div class="mut small">${say}</div>`; };
   const card = (topics, full) => `<div class="card" id="qkcard"><h2>${T.title}</h2><div>${T.text}</div>${bar(topics, full)}<div class="row"><button id="quick">${T.start}</button></div></div>`;
-  const known = list => (list && list.length ? `<div class="qkknown"><span class="mut">${T.known}</span>${list.map(g => `<div>${g.label}${/[?.:]$/.test(g.label) ? '' : ':'} ${g.html}</div>`).join('')}</div>` : '');
+  const known = list => (list && list.length ? `<div class="qkknown"><span class="mut">${T.known}</span>${list.map(g => `<div>${g.label}${/[?.:]$/.test(g.label.replace(/<[^>]*>/g, '').trim()) ? '' : ':'} ${g.html}</div>`).join('')}</div>` : '');
   /* one finished question, to read again */
   const seen = (q, i) => `<div class="q3"><div class="eyebrow">${T.of(i + 1, q.of)} · ${esc(q.name)}</div>${q.study ? `<div class="study">${q.study}</div>` : ''}<div class="qtext">${q.html}</div>${q.ask ? `<div class="qkask">${q.ask}</div>` : ''}<div class="qk qkopts">${q.opts.map((o, j) => opt(q, o, j, true)).join('')}</div><div class="sol"><b>${T.sol}</b>${q.sol()}</div></div>`;
   const opt = (q, o, j, done) => `<button type="button" class="qo${done ? (j === q.key ? ' y' : j === q.pick ? ' n' : ' dim') : ''}" data-qo="${j}" ${done ? 'disabled' : ''}><span class="k">${LET[j]}</span><span>${o.html}${done && j === q.pick && j !== q.key && o.why ? `<span class="qwhy">${o.why}</span>` : ''}</span></button>`;
@@ -1299,6 +1399,7 @@ function ability(fresh) { // her picture: the last one, a little wider for every
   const h = store.get(), p = link().p; if (h.ab) { const ab = new E.Ability(TOP, h.ab); if (fresh) ab.widen((Date.now() - h.ab.at) / 864e5); return ab; }
   return new E.Ability(TOP, p ? { g: p.g, t: Object.fromEntries(TOP.map((t, i) => [t, p.t[i]])) } : { g: [-0.2, 0.8], t: Object.fromEntries(TOP.map(t => [t, [0, 0.5]])) });
 }
+const skips = h => { const past = E.pastOf(h.sessions); return { skips: true, past, start: FusionSkips.startAt(past, new Date().toISOString()) }; }; // why a question was left open: skips.js
 const keepPicture = S => save(h => { h.ab = { ...S.ab.snap(), at: FusionHub.now() }; h.hist = S.hist; });
 
 /* ---------- sending: straight to the private inbox when the link holds a key, else save the file and upload it ---------- */
@@ -1535,8 +1636,8 @@ function openWait(k) {
 function finishOpen(k, s, M) {
   const r0 = (store.get().sessions || []).find(x => x.sid === s.sid); if (r0) return r0.study ? openResults(r0) : home();
   const items = E.unpackItems(papers()[k]), mk = i => (s.sent[i] == null ? null : markOf(s, M, i) || { colour: 'grey', final_right: false, note: 'Dit antwoord kon niet worden nagekeken.' });
-  const S = new E.Session({ pack: P, mode: 'fixed', items, calib: CAL, ab: ability(true), hist: store.get().hist }); let it, i = 0;
-  while ((it = S.next())) { const m = mk(i), j = m && !m.final_right && m.slip ? it.opts.findIndex(o => o.slip === m.slip) : -1; S.answer(it, m && m.final_right ? it.key : j >= 0 ? j : null, m && m.final_right && m.colour === 'orange' ? 'half' : null, Math.round(s.secs[i] || 0) || null); i++; }
+  const S = new E.Session({ pack: P, mode: 'fixed', items, calib: CAL, ab: ability(true), hist: store.get().hist, ...skips(store.get()) }); let it, i = 0;
+  while ((it = S.next())) { it.left = s.sent[i] == null; const m = mk(i), j = m && !m.final_right && m.slip ? it.opts.findIndex(o => o.slip === m.slip) : -1; S.answer(it, m && m.final_right ? it.key : j >= 0 ? j : null, m && m.final_right && m.colour === 'orange' ? 'half' : null, Math.round(s.secs[i] || 0) || null); i++; }
   keepPicture(S);
   const marks = items.map((_, i) => { const m = mk(i); return m ? { c: m.colour, r: !!m.final_right, n: m.note || '' } : null; });
   const rec = record(S, k, { open: true, sid: s.sid, started: s.started, answers: s.text, photos: s.ph.map((n, i) => ((s.waive || {})[i] ? (M[i + 1] || {}).photos || 0 : n)), phs: s.phs.map((x, i) => ((s.waive || {})[i] ? '' : x)), from: s.from, marks });
@@ -1587,15 +1688,15 @@ function game(cv, out) {
 }
 const fileRow = '', wireFiles = () => {}, paperForm = () => home();
 function finish(k, items, s, paper) {
-  const S = new E.Session({ pack: P, mode: 'fixed', items, calib: CAL, ab: ability(true), hist: store.get().hist }); let it, i = 0; while ((it = S.next())) { S.answer(it, s.pick[i], s.sure[i], s.secs[i] == null ? null : Math.round(s.secs[i])); i++; }
+  const S = new E.Session({ pack: P, mode: 'fixed', items, calib: CAL, ab: ability(true), hist: store.get().hist, ...skips(store.get()) }); let it, i = 0; while ((it = S.next())) { S.answer(it, s.pick[i], s.sure[i], s.secs[i] == null ? null : Math.round(s.secs[i])); i++; }
   keepPicture(S); const rec = record(S, k, { paper, started: s.started }); save(h => { if (h.open) delete h.open[k]; (h.mocks = h.mocks || {})[k] = { date: rec.finished, ok: rec.ok, n: rec.n }; addSession(h, rec); }); if (!paper) FILES = []; results(rec, true); syncUp();
 }
 /* what is kept and sent: the questions with her answers; the shared studies once */
 function record(S, kind, x = {}) {
   const sum = S.summary(), p = E.packItems(S.items), ok = S.items.filter(i => i.ok).length, o = sum.outlook;
-  return { app: 'fusion-med', version: E.VERSION, anon: anon(), consent: store.get().consent ?? null, kind, ...x, finished: new Date().toISOString(), ok, n: S.items.length, secs: S.items.reduce((a, i) => a + (i.secs || 0), 0), outlook: { N: o.N, mid: +o.mid.toFixed(1), lo: o.lo, hi: o.hi, pass: +o.pass.toFixed(2) }, topics: Object.fromEntries(TOP.map(t => [t, { ok: sum.topics[t].ok, n: sum.topics[t].n, p: +sum.topics[t].p.toFixed(3) }])), slips: sum.slips, allSlips: S.hist.slips, picture: S.ab.snap(), study: p.ctx, items: p.items };
+  return { app: 'fusion-med', version: E.VERSION, anon: anon(), consent: store.get().consent ?? null, kind, ...x, finished: new Date().toISOString(), ok, n: S.items.length, secs: S.items.reduce((a, i) => a + (i.secs || 0), 0), outlook: { N: o.N, mid: +o.mid.toFixed(1), lo: o.lo, hi: o.hi, pass: +o.pass.toFixed(2) }, topics: Object.fromEntries(TOP.map(t => [t, { ok: sum.topics[t].ok, n: sum.topics[t].n, p: +sum.topics[t].p.toFixed(3) }])), slips: sum.slips, allSlips: S.hist.slips, picture: S.ab.snap(), away: +S.away.toFixed(3), study: p.ctx, items: p.items };
 }
-const slim = r => (r.study ? { ...r, study: undefined, picture: undefined, allSlips: undefined, items: r.items.map(i => ({ fam: i.fam, topic: i.topic, b: i.b, key: i.key, pick: i.pick, ok: i.ok, sure: i.sure, slip: i.slip, secs: i.secs })) } : r);
+const slim = r => (r.study ? { ...r, study: undefined, picture: undefined, allSlips: undefined, items: r.items.map(i => ({ fam: i.fam, topic: i.topic, b: i.b, key: i.key, pick: i.pick, ok: i.ok, sure: i.sure, slip: i.slip, secs: i.secs, ...(i.left ? { left: true, dk: i.dk } : {}) })) } : r);
 const addSession = (h, r) => { h.sessions = FusionMerge.put(h.sessions || [], r); const full = h.sessions.filter(x => x.study && x.kind === 'live' && !x.quiz === !r.quiz); if (full.length > (r.quiz ? 6 : 4)) h.sessions = h.sessions.map(x => (x === full[0] ? slim(x) : x)); };
 
 /* ---------- results ---------- */
@@ -1620,7 +1721,7 @@ const quickTopics = TOP.filter(t => P.BANK.some(f => f.topic === t)).map(id => (
 const filled = list => { const at = {}; (list || []).slice().sort((a, b) => String(a.finished).localeCompare(String(b.finished))).forEach(r => (r.items || []).forEach(it => { if (it.topic) at[it.topic] = !!it.ok; })); return Object.keys(at).filter(t => at[t]); }; // a topic is filled when the last answer on it was right
 function quick() {
   if (store.get().openLive) save(h => { addSession(h, h.openLive); delete h.openLive; });
-  const h = store.get(), full = filled(h.sessions), S = new E.Session({ pack: P, mode: 'live', n: 3, seed: (Date.now() ^ (Math.random() * 1e9)) >>> 0, calib: CAL, ab: ability(true), hist: h.hist, quiz: { full, last: (h.sessions || []).filter(r => r.quiz).slice(-4).flatMap(r => (r.items || []).map(i => i.fam)) } }), started = new Date().toISOString(); let it = null;
+  const h = store.get(), full = filled(h.sessions), S = new E.Session({ pack: P, mode: 'live', n: 3, seed: (Date.now() ^ (Math.random() * 1e9)) >>> 0, calib: CAL, ab: ability(true), hist: h.hist, ...skips(h), quiz: { full, last: (h.sessions || []).filter(r => r.quiz).slice(-4).flatMap(r => (r.items || []).map(i => i.fam)) } }), started = new Date().toISOString(); let it = null;
   FusionQuick.run({ n: 3, topics: quickTopics, full, draw: html => { show(html); scene = () => ({ go: 'live', q: S.items.length + 1, fam: it && it.fam, question: it ? textOf(it.stem) : '' }); },
     next: () => { it = S.next(); if (!it) return null; const x = it; return { it: x, topic: x.topic, name: P.TOPICS[x.topic], study: x.ctxHtml || '', html: x.stem, ask: '', opts: x.opts.map(o => ({ html: o.t, why: o.why })), key: x.key, sol: () => neat(x.sol) }; },
     answer: (q, j, secs) => { S.answer(q.it, j, null, secs); keepPicture(S); save(y => { y.openLive = record(S, 'live', { started, quiz: 1 }); }); },
@@ -1630,9 +1731,9 @@ function quick() {
 
 /* ---------- Fusion live ---------- */
 function live(only) {
-  const S = new E.Session({ pack: P, mode: 'live', n: 12, seed: (Date.now() ^ (Math.random() * 1e9)) >>> 0, calib: CAL, ab: ability(true), hist: store.get().hist, only: only || null }), started = new Date().toISOString(); let it, t0;
+  const S = new E.Session({ pack: P, mode: 'live', n: 12, seed: (Date.now() ^ (Math.random() * 1e9)) >>> 0, calib: CAL, ab: ability(true), hist: store.get().hist, ...skips(store.get()), only: only || null }), started = new Date().toISOString(); let it, t0;
   const head = () => `<div class="card" style="padding:12px 18px">${band(S.outlook())}</div>`;
-  const end = () => { if (!S.items.length) return home(); const rec = record(S, 'live', { started, only: only || null }); save(h => { delete h.openLive; addSession(h, rec); }); results(rec, true); syncUp(); };
+  const end = () => { if (!S.items.length) return home(); keepPicture(S); const rec = record(S, 'live', { started, only: only || null }); save(h => { delete h.openLive; addSession(h, rec); }); results(rec, true); syncUp(); };
   const next = q => { it = q || S.next(); if (!it) return end(); let pick = null, sure = null; t0 = Date.now();
     const draw = () => { const y = window.scrollY; show(head() + `<div class="two ${it.ctxHtml ? 'has' : ''}">${study(it, it.sameStudy ? 'Dezelfde casus als net' : '')}<div class="card"><div class="eyebrow">Vraag ${S.items.length + 1} van ${S.n} · ${P.TOPICS[it.topic]}${it.twin ? ' · nog zo’n vraag' : ''}</div><div class="qtext">${it.stem}</div>${options(it, false, pick)}${pick != null ? sureRow(sure) : ''}
       <div class="row"><button id="chk" ${pick == null ? 'disabled' : ''}>Kijk na</button><button class="ghost" id="dk">Ik weet het niet</button></div><div class="row sub">${toolBtn}<button class="ghost" id="stop">Stop hier</button></div></div></div>`, !!it.ctxHtml); window.scrollTo(0, y);
@@ -1641,10 +1742,10 @@ function live(only) {
       $('#chk').onclick = () => check(pick, sure); $('#dk').onclick = () => check(null, null); $('#stop').onclick = () => { S.given--; S.stop(); end(); };
       onKey = e => { const j = 'abcd'.indexOf(e.key.toLowerCase()); if (j >= 0) choose(j); else if (e.key === 'Enter' && pick != null && e.target.tagName !== 'BUTTON') check(pick, sure); }; };
     draw(); window.scrollTo(0, 0); };
-  const check = (pick, sure) => { S.answer(it, pick, sure, Math.round((Date.now() - t0) / 1000)); keepPicture(S); save(h => { h.openLive = record(S, 'live', { started, only: only || null }); }); const f = it.slip && P.SLIPS[it.slip], again = it.slip && (S.hist.slips[it.slip] || 0) >= 2, last = S.items.length >= S.n;
-    show(head() + `<div class="two ${it.ctxHtml ? 'has' : ''}">${study(it)}<div><div class="card"><h2>${it.ok ? '<span class="ok">✓ Goed</span>' : `<span class="bad">✗ Het goede antwoord is ${LET[it.key]}</span>`}</h2>${!it.ok && pick != null && it.opts[pick].why ? `<p><b>Jij koos ${LET[pick]}.</b> ${it.opts[pick].why}</p>` : ''}<div class="sol" style="margin-top:0"><b>Uitleg.</b>${neat(it.sol)}</div>${again && f ? `<div class="slip"><b>${f[0]}</b>: dit kwam al eerder voor. ${f[1]}</div>` : ''}<div class="row"><button id="nx">${last ? 'Bekijk hoe het ging' : 'Volgende vraag'}</button>${last || it.ok ? '' : '<button class="ghost" id="tw">Nog zo’n vraag</button>'}${last ? '' : '<button class="ghost" id="stop">Stop hier</button>'}</div></div>
+  const check = (pick, sure) => { S.answer(it, pick, sure, Math.round((Date.now() - t0) / 1000)); keepPicture(S); save(h => { h.openLive = record(S, 'live', { started, only: only || null }); }); const f = it.slip && P.SLIPS[it.slip], again = it.slip && (S.hist.slips[it.slip] || 0) >= 2, last = S.items.length >= S.n, rest = !last && S.tired; // two left open in a row, probably no head for it now
+    show(head() + `<div class="two ${it.ctxHtml ? 'has' : ''}">${study(it)}<div><div class="card">${rest ? `<div id="rest"><b>Twee achter elkaar opengelaten. Dat is niet erg.</b><br><span class="mut">Je kunt nu ook iets korters doen.</span><div class="row" style="margin-bottom:22px"><button id="nx">Een makkelijkere</button><button class="ghost" id="q3">Drie snelle vragen</button><button class="ghost" id="stop">Stop voor nu</button></div></div>` : ''}<h2>${it.ok ? '<span class="ok">✓ Goed</span>' : pick == null ? `Het goede antwoord is ${LET[it.key]}` : `<span class="bad">✗ Het goede antwoord is ${LET[it.key]}</span>`}</h2>${!it.ok && pick != null && it.opts[pick].why ? `<p><b>Jij koos ${LET[pick]}.</b> ${it.opts[pick].why}</p>` : ''}<div class="sol" style="margin-top:0"><b>Uitleg.</b>${neat(it.sol)}</div>${again && f ? `<div class="slip"><b>${f[0]}</b>: dit kwam al eerder voor. ${f[1]}</div>` : ''}${rest ? '' : `<div class="row"><button id="nx">${last ? 'Bekijk hoe het ging' : 'Volgende vraag'}</button>${last || it.ok ? '' : '<button class="ghost" id="tw">Nog zo’n vraag</button>'}${last ? '' : '<button class="ghost" id="stop">Stop hier</button>'}</div>`}</div>
       <div class="card"><div class="qtext">${it.stem}</div>${options(it, true, it.pick)}</div></div></div>`, !!it.ctxHtml);
-    $('#nx').onclick = () => next(); if ($('#tw')) $('#tw').onclick = () => next(S.twin(it)); /* fix it now: the same type once more */ if ($('#stop')) $('#stop').onclick = () => { S.stop(); end(); }; onKey = e => { if ((e.key === 'Enter' || e.key === 'ArrowRight') && e.target.tagName !== 'BUTTON') next(); }; };
+    $('#nx').onclick = () => next(); if ($('#q3')) $('#q3').onclick = () => { S.stop(); end(); quick(); }; /* the round is kept as far as it went */ if ($('#tw')) $('#tw').onclick = () => next(S.twin(it)); /* fix it now: the same type once more */ if ($('#stop')) $('#stop').onclick = () => { S.stop(); end(); }; onKey = e => { if ((e.key === 'Enter' || e.key === 'ArrowRight') && e.target.tagName !== 'BUTTON') next(); }; };
   next();
 }
 
