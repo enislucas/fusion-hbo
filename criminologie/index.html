@@ -135,7 +135,7 @@ table.tp th{font-weight:500;color:var(--mut);font-size:13.5px}table.tp td,table.
 .wnote{background:#f5eee4;border-left:0;border-radius:14px;padding:12px 16px}
 .phbtn{display:inline-flex;align-items:center;gap:8px;border:1px solid rgba(36,34,31,.17);color:var(--ink);background:transparent;border-radius:999px;padding:8px 18px;font-size:15px;font-weight:500}
 .phbtn:hover{background:rgba(36,34,31,.05)}.phbtn svg,.btn svg{flex:none}label.btn{display:inline-flex;align-items:center;gap:8px}
-.thq img,.thumbs img{border-radius:12px;border:0;box-shadow:0 1px 3px rgba(60,45,30,.18)}
+.thq img,.thumbs img{max-width:100%;object-fit:cover;border-radius:12px;border:0;box-shadow:0 1px 3px rgba(60,45,30,.18)}
 .hubchip{top:14px;right:16px;padding:6px 14px;border-radius:999px;background:rgba(251,249,245,.85);color:var(--ok);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);box-shadow:0 1px 3px rgba(60,45,30,.12);font-size:12.5px;font-weight:500}.hubchip.off{background:rgba(251,249,245,.85);color:var(--mut)}
 details summary{color:var(--ink);font-weight:500}
 details.foot{margin-top:6px;font-size:14px}details.foot summary{color:var(--mut);font-weight:400;padding:4px 0}details.foot[open]{background:var(--card);border-radius:18px;padding:12px 18px}
@@ -420,7 +420,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = X; else r.
   async function photo(sid, q, i) { try { const r = await call(`/photo?sid=${encodeURIComponent(sid)}&q=${q}&i=${i}`, { timeout: 30000 }); return r.status === 200 ? r.j.data : null; } catch (e) { return null; } }
 
   const pageId = Math.random().toString(36).slice(2, 12);
-  async function read(b) { const r = await call('/read', { method: 'POST', body: { ...b, page: pageId }, timeout: 45000 }); if (r.status !== 200) throw new Error('hub ' + r.status); return r.j.answers; } // the answers written on the photo, one per part (null: not there)
+  async function read(b) { const r = await call('/read', { method: 'POST', body: { ...b, page: pageId }, timeout: 45000 }); if (r.status !== 200) throw new Error('hub ' + r.status); return Object.assign(r.j.answers, { sure: r.j.sure || [] }); } // the answers written on the photo, one per part (null: not there); sure: false where Fusion is not fully sure of what it read
 
   /* ---------- a photo of the working: smaller and JPEG (about 150 to 300 KB, never above 1.4 MB) ---------- */
   function shrink(file, max = 1600) {
@@ -1588,7 +1588,8 @@ function mockOpen(k, at) {
   async function submit(i) { try { await pend[i]; await submitOpen(k, s, i); paintBar(); } catch (e) { console.error(e); } }
   let t0 = Date.now(); const spent = () => { const d = document.hidden ? 0 : Math.min(600, (Date.now() - t0) / 1000); t0 = Date.now(); s.secs[s.at] += d; }, total = () => s.secs.reduce((a, b) => a + b, 0) + (Date.now() - t0) / 1000;
   const go = i => { clearTimeout(typing); spent(); submit(s.at); s.at = i; s.mod = FusionHub.now(); keep(); draw(); };
-  function paintBar() { if (!$('#ans')) return; $$('[data-i]').forEach(b => { const i = +b.dataset.i; b.className = `${markCls(markOf(s, M, i), s.sent[i] != null, has(i))} ${s.flag[i] ? 'f' : ''} ${i === s.at ? 'c' : ''}`; }); const n = items.filter((_, i) => has(i)).length, c = $('#cnt'); if (c) c.textContent = `${n} van 20 beantwoord`; }
+  function paintBar() { if (!$('#ans')) return; $$('[data-i]').forEach(b => { const i = +b.dataset.i; b.className = `${markCls(markOf(s, M, i), s.sent[i] != null, has(i))} ${s.flag[i] ? 'f' : ''} ${i === s.at ? 'c' : ''}`; }); const n = items.filter((_, i) => has(i)).length, c = $('#cnt'); if (c) c.textContent = `${n} van 20 beantwoord`; const d = $('#dbt'), m = markOf(s, M, s.at) || {}, u = m.colour !== 'green' && m.unsure || ''; // a picture that can be read in two ways: it says what it saw, and what she types counts; right anyway: nothing to ask
+    if (d && (d.dataset.u || '') !== u) { d.dataset.u = u; d.innerHTML = u ? `<div class="note"><b>Fusion weet niet helemaal zeker of dit is wat je schreef.</b> Op je foto zag het: “${esc(u)}”. Klopt dat niet? Typ het in het vak hierboven: wat je typt, telt.</div>` : ''; } }
   async function thumbs() {
     const i = s.at, a = await openPhotos(s, i), box = $('#thumbs'); if (!box || s.at !== i) return;
     box.innerHTML = a === null ? `<span class="mut">${s.ph[i]} ${s.ph[i] > 1 ? 'foto\'s' : 'foto'} op je andere apparaat</span>` : a.map((p, j) => `<div class="th"><img src="${p}" alt="Foto ${j + 1}"><button class="ghost x" data-x="${j}" aria-label="Haal deze foto weg">×</button></div>`).join('');
@@ -1609,7 +1610,7 @@ function mockOpen(k, at) {
       <div class="card"><div class="eyebrow">Vraag ${s.at + 1} van 20</div><div class="qtext">${Q[s.at].stem}</div>
       <div style="margin:14px 0 8px;font-weight:500">Schrijf je antwoord en leg kort uit waarom</div>
       <textarea class="ansbox" id="ans" maxlength="5000" placeholder="Een paar gewone zinnen is genoeg">${esc(s.text[s.at] || '')}</textarea>
-      <div class="row" style="margin-top:10px"><label class="phbtn">${CAM}Voeg foto toe<input type="file" id="phin" accept="image/*" multiple style="display:none"></label>${FusionPair.button()}<span class="mut">Op papier? Een foto is genoeg.</span></div><div class="thumbs" id="thumbs"></div>
+      <div class="row" style="margin-top:10px"><label class="phbtn">${CAM}Voeg foto toe<input type="file" id="phin" accept="image/*" multiple style="display:none"></label>${FusionPair.button()}<span class="mut">Op papier? Een foto is genoeg.</span></div><div class="thumbs" id="thumbs"></div><div id="dbt" role="status"></div>
       <div class="row">${s.at ? '<button class="ghost" id="pv">Terug</button>' : ''}${s.at < N30 - 1 ? '<button id="nx">Volgende</button>' : '<button id="fin">Inleveren</button>'}<button class="ghost" id="fl">${s.flag[s.at] ? 'Niet meer terugkomen' : 'Hier kom ik op terug'}</button></div>
       <div class="row sub">${toolBtn}${s.at < N30 - 1 ? '<button class="ghost" id="fin">Inleveren</button>' : ''}<button class="ghost" id="out">Stop voor nu</button></div></div></div>`, !!it.ctxHtml);
     FusionPair.screen({ sid: s.sid, q: s.at + 1, label: P.TOPICS[it.topic], take: (p, sid, q) => { if (sid === s.sid && q >= 1 && q <= N30) photos(q - 1, a => (a.length < 3 ? a.concat([p]) : a)); } }); // a picture from the phone
@@ -1634,8 +1635,8 @@ function mockOpen(k, at) {
   draw();
 }
 function openWait(k) {
-  let s = (store.get().openQ || {})[k], M = {}, off = null, done = false, on = false; if (!s) return home(); const sid = s.sid, t0 = Date.now();
-  show(`<div class="card"><h2>${nameOf(k)}: de laatste antwoorden worden nagekeken</h2><div class="nums" style="margin-top:8px">${s.sent.map((_, i) => `<button data-i="${i}" tabindex="-1">${i + 1}</button>`).join('')}</div>${legend}<div style="margin-top:10px" id="wst">Verbinden met de nakijker…</div><div id="wph"></div></div>
+  let s = (store.get().openQ || {})[k], M = {}, off = null, done = false, on = false; const asked = new Set(); if (!s) return home(); const sid = s.sid, t0 = Date.now();
+  show(`<div class="card"><h2>${nameOf(k)}: de laatste antwoorden worden nagekeken</h2><div class="nums" style="margin-top:8px">${s.sent.map((_, i) => `<button data-i="${i}" tabindex="-1">${i + 1}</button>`).join('')}</div>${legend}<div style="margin-top:10px" id="wst">Verbinden met de nakijker…</div><div id="wph"></div><div id="wdb" role="status"></div></div>
     <div class="card"><h2 style="margin:0 0 2px">Terwijl je wacht: stapel de blokken</h2><div class="mut">Tik of druk op de spatiebalk om een blok te laten vallen.</div><canvas id="game" width="320" height="420"></canvas><div class="mut" id="gs" style="text-align:center"></div></div>
     <div class="row"><button class="ghost" id="hm">Naar de startpagina</button></div>`);
   game($('#game'), $('#gs')); $('#hm').onclick = () => home();
@@ -1650,6 +1651,10 @@ function openWait(k) {
       if (hb && (held.length && late ? held.join() : '') !== (hb.dataset.h || '')) { hb.dataset.h = held.length && late ? held.join() : ''; hb.innerHTML = held.length && late ? `<div class="note" style="margin-top:8px">De foto van vraag ${held.map(i => i + 1).join(', ')} staat nog op je andere apparaat. Open Fusion daar even, dan wordt hij vanzelf verstuurd.<div class="row" style="margin-top:6px"><button class="ghost" id="nop">Ga verder zonder ${held.length > 1 ? 'deze foto\'s' : 'deze foto'}</button></div></div>` : ''; if ($('#nop')) $('#nop').onclick = () => { s.waive = { ...(s.waive || {}), ...Object.fromEntries(held.map(i => [i, true])) }; keepOpen(k, s); hb.dataset.h = ''; hb.innerHTML = ''; step(); }; }
       const w = $('#wst'); if (!w) return; $$('[data-i]').forEach(b => { const i = +b.dataset.i; b.className = markCls(markOf(s, M, i), s.sent[i] != null, false); });
       const need = s.sent.map((x, i) => i).filter(i => s.sent[i] != null && !bad.includes(i + 1)), fin = need.filter(i => (markOf(s, M, i) || {}).state === 'final').length;
+      const ask = r && !left && fin === need.length ? need.filter(i => !asked.has(i) && markOf(s, M, i).unsure && markOf(s, M, i).colour !== 'green') : []; // before the result: what Fusion was not fully sure of
+      if (ask.length) { const d = $('#wdb'); w.textContent = ''; if (d.dataset.a === ask.join()) return; d.dataset.a = ask.join();
+        d.innerHTML = `<div class="note" style="margin-top:8px"><b>Fusion weet niet helemaal zeker of dit is wat je schreef.</b>${ask.map(i => `<div style="margin-top:10px">Vraag ${i + 1}: op je foto zag het “${esc(markOf(s, M, i).unsure)}”.<textarea class="ansbox" style="min-height:64px;margin-top:6px" data-fix="${i}" maxlength="2000" placeholder="Klopt het niet? Typ hier wat je schreef. Klopt het wel? Laat dit leeg."></textarea></div>`).join('')}<div class="row" style="margin-top:10px"><button id="fixgo">Verder naar mijn uitslag</button></div></div>`;
+        $('#fixgo').onclick = () => { s = (store.get().openQ || {})[k] || s; for (const t of $$('[data-fix]')) { const i = +t.dataset.fix, v = t.value.trim(); asked.add(i); if (v) { s.text[i] = [s.text[i], v].filter(x => (x || '').trim()).join('\n'); s.tt = s.tt || s.ts.slice(); s.ts[i] = s.tt[i] = s.mod = Math.max(FusionHub.now(), (s.ts[i] || 0) + 1); } } keepOpen(k, s); d.innerHTML = ''; d.dataset.a = ''; step(); }; return; }
       if (r && !left && fin === need.length) { done = true; clearInterval(tick); w.innerHTML = '<b class="ok">Alles is nagekeken en gecontroleerd.</b> Je uitslag komt eraan.'; setTimeout(() => { if ($('#wst')) finishOpen(k, s, M); }, 1200); return; }
       w.textContent = r ? `${fin} van ${need.length} antwoorden nagekeken en gecontroleerd door twee nakijkers.` + (Date.now() - t0 > 180e3 ? ' Het duurt langer dan normaal. Je kunt deze pagina sluiten: je uitslag komt op de startpagina.' : ' Een paar seconden per antwoord.') : Date.now() - off > 15000 ? 'De nakijker is nu niet bereikbaar. Je antwoorden zijn veilig. Je kunt deze pagina sluiten: je uitslag komt op de startpagina zodra de nakijker terug is.' : 'Verbinden met de nakijker…';
     } catch (e) { console.error(e); } finally { on = false; }
